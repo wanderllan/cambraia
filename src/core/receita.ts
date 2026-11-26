@@ -29,11 +29,21 @@ export const ROTULO_CAMPO: Record<CampoAjuste, string> = {
   nitidez: "Nitidez",
 };
 
-export function receitaVazia(nome = "Receita sem nome"): Receita {
+/**
+ * Cria uma receita sem passos.
+ * A data NÃO é gerada aqui de propósito: esta função é chamada como valor
+ * inicial de estado React, e no Next.js 16 esse valor é calculado também no
+ * servidor durante o build. `new Date()` ali quebra o build.
+ * Quem chama é responsável por informar a data a partir de um evento.
+ */
+export function receitaVazia(
+  nome = "Receita sem nome",
+  criadaEm = ""
+): Receita {
   return {
     versao: VERSAO_RECEITA,
     nome,
-    criadaEm: new Date().toISOString(),
+    criadaEm,
     passos: [],
   };
 }

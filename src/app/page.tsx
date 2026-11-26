@@ -41,10 +41,19 @@ import type { Ferramenta } from "@/canvas/Palco";
 import PainelCamadas from "@/ui/PainelCamadas";
 import PainelAjustes from "@/ui/PainelAjustes";
 import PainelReceita from "@/ui/PainelReceita";
+import PainelExportar from "@/ui/PainelExportar";
 import BarraFerramentas from "@/ui/BarraFerramentas";
 
 const ACEITOS =
   "image/png,image/jpeg,image/webp,image/avif,image/gif,image/bmp";
+
+type Aba = "editar" | "receita" | "exportar";
+
+const ABAS: { id: Aba; rotulo: string }[] = [
+  { id: "editar", rotulo: "Editar" },
+  { id: "receita", rotulo: "Receita" },
+  { id: "exportar", rotulo: "Exportar" },
+];
 
 export default function Home() {
   const [prancha, setPrancha] = useState<Prancha | null>(null);
@@ -52,6 +61,7 @@ export default function Home() {
   const [erro, setErro] = useState<string | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
   const [ocupado, setOcupado] = useState(false);
+  const [aba, setAba] = useState<Aba>("editar");
 
   const [versao, setVersao] = useState(0);
 
@@ -59,8 +69,6 @@ export default function Home() {
   const [raioPincel, setRaioPincel] = useState(40);
   const [calculando, setCalculando] = useState(false);
 
-  // A trilha de passos. Separada do estado da prancha de propósito:
-  // a prancha é "como está", a receita é "como chegou aqui".
   const [receita, setReceita] = useState<Receita>(() => receitaVazia());
 
   const camadaSelecionada =
@@ -68,6 +76,12 @@ export default function Home() {
 
   function registrar(passo: PassoReceita) {
     setReceita((atual) => adicionarPasso(atual, passo));
+  }
+
+  // A data da receita é gerada AQUI, dentro de um evento de usuário.
+  // Nunca durante a renderização — é isso que quebrava o build.
+  function novaReceita(nome: string): Receita {
+    return receitaVazia(nome, new Date().toISOString());
   }
 
   function indiceDaCamada(id: string): number {
@@ -107,8 +121,8 @@ export default function Home() {
     setPrancha(nova);
     setSelecionadaId(base.id);
     setFerramenta("navegar");
-    // Prancha nova, histórico novo.
-    setReceita(receitaVazia(resultado.nome));
+    setReceita(novaReceita(resultado.nome));
+    setAba("editar");
     setVersao((v) => v + 1);
   }
 
@@ -229,8 +243,6 @@ export default function Home() {
     const id = camadaSelecionada.id;
     const indice = indiceDaCamada(id);
 
-    // Cada campo volta a zero como um passo próprio: o histórico
-    // fica coerente com o que aconteceu na tela.
     (Object.keys(AJUSTES_NEUTROS) as (keyof Ajustes)[]).forEach((campo) => {
       const anterior = camadaSelecionada.ajustes[campo];
       if (anterior !== AJUSTES_NEUTROS[campo]) {
@@ -302,12 +314,9 @@ export default function Home() {
     );
 
     setPrancha(nova);
-    // O histórico passa a ser o da receita aplicada, não o anterior:
-    // a Receita descreve o estado atual, não a soma de duas histórias.
     setReceita(leitura.receita);
     setVersao((v) => v + 1);
 
-    // Nitidez exige recálculo no worker: refaz para cada camada que pediu.
     setCalculando(true);
     for (const camada of nova.camadas) {
       if (camada.ajustes.nitidez > 0) {
@@ -325,8 +334,8 @@ export default function Home() {
     ];
     if (ignorados > 0) {
       partes.push(
-        `${ignorados} ${
-          ignorados === 1 ? "camada da receita não existe" : "camadas da receita não existem"
+        `${ignorados} camada${ignorados === 1 ? "" : "s"} da receita não existe${
+          ignorados === 1 ? "" : "m"
         } nesta prancha e ${ignorados === 1 ? "foi ignorada" : "foram ignoradas"}.`
       );
     }
@@ -428,28 +437,58 @@ export default function Home() {
           onPintar={pintar}
         />
 
-        <aside className="w-64 shrink-0 overflow-y-auto border-l border-white/10">
+        <aside className="flex w-72 shrink-0 flex-col overflow-hidden border-l border-white/10">
           {prancha ? (
             <>
-              <PainelCamadas
-                prancha={prancha}
-                selecionadaId={selecionadaId}
-                onSelecionar={setSelecionadaId}
-                onAlternarVisivel={alternarVisivel}
-                onOpacidade={alterarOpacidade}
-                onRemover={removerCamada}
-              />
-              <PainelAjustes
-                camada={camadaSelecionada}
-                onAjuste={alterarAjuste}
-                onZerar={zerarAjustes}
-              />
-              <PainelReceita
-                prancha={prancha}
-                receita={receita}
-                onImportar={importarReceita}
-                onLimpar={() => setReceita(receitaVazia(prancha.nome))}
-              />
+              <nav className="flex shrink-0 border-b border-white/10">
+                {ABAS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setAba(item.id)}
+                    className={`flex-1 px-2 py-2 text-[11px] ${
+                      aba === item.id
+                        ? "border-b-2 border-[#c98a5e] text-[#e0a377]"
+                        : "text-neutral-400 hover:bg-white/5"
+                    }`}
+                  >
+                    {item.rotulo}
+                  </button>
+                ))}
+              </nav>
+
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                {aba === "editar" && (
+                  <>
+                    <PainelCamadas
+                      prancha={prancha}
+                      selecionadaId={selecionadaId}
+                      onSelecionar={setSelecionadaId}
+                      onAlternarVisivel={alternarVisivel}
+                      onOpacidade={alterarOpacidade}
+                      onRemover={removerCamada}
+                    />
+                    <PainelAjustes
+                      camada={camadaSelecionada}
+                      onAjuste={alterarAjuste}
+                      onZerar={zerarAjustes}
+                    />
+                  </>
+                )}
+
+                {aba === "receita" && (
+                  <PainelReceita
+                    prancha={prancha}
+                    receita={receita}
+                    onImportar={importarReceita}
+                    onLimpar={() => setReceita(novaReceita(prancha.nome))}
+                  />
+                )}
+
+                {aba === "exportar" && (
+                  <PainelExportar prancha={prancha} ativo={aba === "exportar"} />
+                )}
+              </div>
             </>
           ) : (
             <p className="p-3 text-xs text-neutral-500">

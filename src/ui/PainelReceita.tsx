@@ -32,9 +32,15 @@ export default function PainelReceita({
 }: Props) {
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  function salvar() {
+    function salvar() {
+    // Se a receita chegou sem data, ela é carimbada agora — dentro do clique,
+    // nunca durante a renderização.
+    const paraSalvar: Receita = receita.criadaEm
+      ? receita
+      : { ...receita, criadaEm: new Date().toISOString() };
+
     // A receita é texto: 3 KB em vez de 60 MB de imagem.
-    const conteudo = JSON.stringify(receita, null, 2);
+    const conteudo = JSON.stringify(paraSalvar, null, 2);
     const blob = new Blob([conteudo], { type: "application/json" });
     const url = URL.createObjectURL(blob);
 
