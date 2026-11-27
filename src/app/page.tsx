@@ -36,23 +36,26 @@ import {
   removerMascara,
   temMascara,
 } from "@/engine/mascaras";
+import { useSessao } from "@/cloud/useSessao";
 import Palco from "@/canvas/Palco";
 import type { Ferramenta } from "@/canvas/Palco";
 import PainelCamadas from "@/ui/PainelCamadas";
 import PainelAjustes from "@/ui/PainelAjustes";
 import PainelReceita from "@/ui/PainelReceita";
 import PainelExportar from "@/ui/PainelExportar";
+import PainelConta from "@/ui/PainelConta";
 import BarraFerramentas from "@/ui/BarraFerramentas";
 
 const ACEITOS =
   "image/png,image/jpeg,image/webp,image/avif,image/gif,image/bmp";
 
-type Aba = "editar" | "receita" | "exportar";
+type Aba = "editar" | "receita" | "exportar" | "conta";
 
 const ABAS: { id: Aba; rotulo: string }[] = [
   { id: "editar", rotulo: "Editar" },
   { id: "receita", rotulo: "Receita" },
   { id: "exportar", rotulo: "Exportar" },
+  { id: "conta", rotulo: "Conta" },
 ];
 
 export default function Home() {
@@ -71,6 +74,11 @@ export default function Home() {
 
   const [receita, setReceita] = useState<Receita>(() => receitaVazia());
 
+  // Projeto aberto da nuvem que ainda espera a imagem base.
+  const [receitaPendente, setReceitaPendente] = useState<Receita | null>(null);
+
+  const { usuario, carregando: carregandoSessao } = useSessao();
+
   const camadaSelecionada =
     prancha?.camadas.find((c) => c.id === selecionadaId) ?? null;
 
@@ -78,8 +86,7 @@ export default function Home() {
     setReceita((atual) => adicionarPasso(atual, passo));
   }
 
-  // A data da receita é gerada AQUI, dentro de um evento de usuário.
-  // Nunca durante a renderização — é isso que quebrava o build.
+  // A data é gerada dentro de evento de usuário, nunca na renderização.
   function novaReceita(nome: string): Receita {
     return receitaVazia(nome, new Date().toISOString());
   }
@@ -88,6 +95,19 @@ export default function Home() {
     if (!prancha) return 0;
     const i = prancha.camadas.findIndex((c) => c.id === id);
     return i < 0 ? 0 : i;
+  }
+
+  /** Recalcula a nitidez de todas as camadas que pedem (worker é assíncrono). */
+  async function recalcularNitidez(alvo: Prancha) {
+    setCalculando(true);
+    for (const camada of alvo.camadas) {
+      if (camada.ajustes.nitidez > 0) {
+        esquecerNitidez(camada.id);
+        await aplicarNitidez(camada.id, camada.ajustes.nitidez);
+      }
+    }
+    setCalculando(false);
+    setVersao((v) => v + 1);
   }
 
   async function abrirPrimeiraImagem(evento: ChangeEvent<HTMLInputElement>) {
@@ -118,9 +138,41 @@ export default function Home() {
     const base = nova.camadas[0];
     guardarFonte(base.id, resultado.bitmap);
 
-    setPrancha(nova);
     setSelecionadaId(base.id);
     setFerramenta("navegar");
+
+    // Havia um projeto da nuvem esperando imagem: aplica a receita agora.
+    if (receitaPendente) {
+      const { prancha: comReceita, aplicados, ignorados } = aplicarReceita(
+        nova,
+        receitaPendente
+      );
+
+      setPrancha(comReceita);
+      setReceita(receitaPendente);
+      setReceitaPendente(null);
+      setAba("receita");
+      setVersao((v) => v + 1);
+
+      await recalcularNitidez(comReceita);
+
+      const partes = [
+        `Projeto aberto: receita aplicada em ${aplicados} ${
+          aplicados === 1 ? "camada" : "camadas"
+        }.`,
+      ];
+      if (ignorados > 0) {
+        partes.push(
+          `${ignorados} ${
+            ignorados === 1 ? "camada da receita não existe" : "camadas da receita não existem"
+          } nesta imagem e ${ignorados === 1 ? "foi ignorada" : "foram ignoradas"}.`
+        );
+      }
+      setAviso(partes.join(" "));
+      return;
+    }
+
+    setPrancha(nova);
     setReceita(novaReceita(resultado.nome));
     setAba("editar");
     setVersao((v) => v + 1);
@@ -317,15 +369,7 @@ export default function Home() {
     setReceita(leitura.receita);
     setVersao((v) => v + 1);
 
-    setCalculando(true);
-    for (const camada of nova.camadas) {
-      if (camada.ajustes.nitidez > 0) {
-        esquecerNitidez(camada.id);
-        await aplicarNitidez(camada.id, camada.ajustes.nitidez);
-      }
-    }
-    setCalculando(false);
-    setVersao((v) => v + 1);
+    await recalcularNitidez(nova);
 
     const partes = [
       `Receita aplicada: ${aplicados} ${
@@ -340,6 +384,15 @@ export default function Home() {
       );
     }
     setAviso(partes.join(" "));
+  }
+
+  // Chamado pelo painel de conta ao abrir um projeto da nuvem.
+  function abrirProjetoDaNuvem(rec: Receita, nome: string) {
+    setReceitaPendente(rec);
+    setAviso(
+      `Projeto "${nome}" aberto. Escolha a imagem base em "Abrir imagem" para aplicar a receita salva.`
+    );
+    setAba("editar");
   }
 
   const camadaTemMascara = camadaSelecionada
@@ -380,13 +433,17 @@ export default function Home() {
 
         {ocupado && <span className="text-xs text-neutral-400">Abrindo…</span>}
 
-        {prancha && (
-          <span className="ml-auto truncate text-xs text-neutral-400">
-            {prancha.nome} · {prancha.largura}×{prancha.altura} px ·{" "}
-            {prancha.camadas.length}{" "}
-            {prancha.camadas.length === 1 ? "camada" : "camadas"}
+        <div className="ml-auto flex items-center gap-3">
+          <span className="max-w-60 truncate text-xs text-neutral-400">
+            {prancha
+              ? `${prancha.nome} · ${prancha.largura}×${prancha.altura} px · ${prancha.camadas.length} ${
+                  prancha.camadas.length === 1 ? "camada" : "camadas"
+                }`
+              : ""}
           </span>
-        )}
+            <span className="max-w-40 truncate text-[11px] text-neutral-500">            {usuario ? usuario.email : ""}
+          </span>
+        </div>
       </header>
 
       {prancha && (
@@ -399,6 +456,25 @@ export default function Home() {
           temMascara={camadaTemMascara}
           calculando={calculando}
         />
+      )}
+
+      {receitaPendente && (
+        <div className="flex items-center justify-between border-b border-sky-500/30 bg-sky-500/10 px-4 py-2 text-sm text-sky-300">
+          <span>
+            Projeto da nuvem aguardando imagem. Clique em Abrir imagem para
+            aplicar a receita salva.
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setReceitaPendente(null);
+              setAviso(null);
+            }}
+            className="text-xs text-sky-400 hover:text-sky-200"
+          >
+            cancelar
+          </button>
+        </div>
       )}
 
       {erro && (
@@ -438,63 +514,80 @@ export default function Home() {
         />
 
         <aside className="flex w-72 shrink-0 flex-col overflow-hidden border-l border-white/10">
-          {prancha ? (
-            <>
-              <nav className="flex shrink-0 border-b border-white/10">
-                {ABAS.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setAba(item.id)}
-                    className={`flex-1 px-2 py-2 text-[11px] ${
-                      aba === item.id
-                        ? "border-b-2 border-[#c98a5e] text-[#e0a377]"
-                        : "text-neutral-400 hover:bg-white/5"
-                    }`}
-                  >
-                    {item.rotulo}
-                  </button>
-                ))}
-              </nav>
+          <nav className="flex shrink-0 border-b border-white/10">
+            {ABAS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setAba(item.id)}
+                className={`flex-1 px-1 py-2 text-[11px] ${
+                  aba === item.id
+                    ? "border-b-2 border-[#c98a5e] text-[#e0a377]"
+                    : "text-neutral-400 hover:bg-white/5"
+                }`}
+              >
+                {item.rotulo}
+              </button>
+            ))}
+          </nav>
 
-              <div className="min-h-0 flex-1 overflow-y-auto">
-                {aba === "editar" && (
-                  <>
-                    <PainelCamadas
-                      prancha={prancha}
-                      selecionadaId={selecionadaId}
-                      onSelecionar={setSelecionadaId}
-                      onAlternarVisivel={alternarVisivel}
-                      onOpacidade={alterarOpacidade}
-                      onRemover={removerCamada}
-                    />
-                    <PainelAjustes
-                      camada={camadaSelecionada}
-                      onAjuste={alterarAjuste}
-                      onZerar={zerarAjustes}
-                    />
-                  </>
-                )}
-
-                {aba === "receita" && (
-                  <PainelReceita
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {aba === "editar" &&
+              (prancha ? (
+                <>
+                  <PainelCamadas
                     prancha={prancha}
-                    receita={receita}
-                    onImportar={importarReceita}
-                    onLimpar={() => setReceita(novaReceita(prancha.nome))}
+                    selecionadaId={selecionadaId}
+                    onSelecionar={setSelecionadaId}
+                    onAlternarVisivel={alternarVisivel}
+                    onOpacidade={alterarOpacidade}
+                    onRemover={removerCamada}
                   />
-                )}
+                  <PainelAjustes
+                    camada={camadaSelecionada}
+                    onAjuste={alterarAjuste}
+                    onZerar={zerarAjustes}
+                  />
+                </>
+              ) : (
+                <p className="p-3 text-xs text-neutral-500">
+                  Abra uma imagem para começar.
+                </p>
+              ))}
 
-                {aba === "exportar" && (
-                  <PainelExportar prancha={prancha} ativo={aba === "exportar"} />
-                )}
-              </div>
-            </>
-          ) : (
-            <p className="p-3 text-xs text-neutral-500">
-              Abra uma imagem para começar.
-            </p>
-          )}
+            {aba === "receita" &&
+              (prancha ? (
+                <PainelReceita
+                  prancha={prancha}
+                  receita={receita}
+                  onImportar={importarReceita}
+                  onLimpar={() => setReceita(novaReceita(prancha.nome))}
+                />
+              ) : (
+                <p className="p-3 text-xs text-neutral-500">
+                  Abra uma imagem para ver a receita.
+                </p>
+              ))}
+
+            {aba === "exportar" &&
+              (prancha ? (
+                <PainelExportar prancha={prancha} ativo={aba === "exportar"} />
+              ) : (
+                <p className="p-3 text-xs text-neutral-500">
+                  Abra uma imagem para exportar.
+                </p>
+              ))}
+
+            {aba === "conta" && (
+              <PainelConta
+                usuario={usuario}
+                carregando={carregandoSessao}
+                prancha={prancha}
+                receita={receita}
+                onAbrirProjeto={abrirProjetoDaNuvem}
+              />
+            )}
+          </div>
         </aside>
       </div>
     </div>
