@@ -23,7 +23,7 @@ const BOTOES: { valor: Ferramenta; rotulo: string; dica: string }[] = [
   {
     valor: "mover",
     rotulo: "Mover",
-    dica: "Arraste para mover a camada; use os cantos para redimensionar (Shift mantém a proporção)",
+    dica: "Arraste para mover; use as 8 alças para redimensionar. Shift mantém a proporção, Alt desliga o ímã de alinhamento.",
   },
   {
     valor: "ocultar",

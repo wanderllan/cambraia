@@ -16,7 +16,11 @@ export type Ferramenta =
   | "varinha";
 
 export type Ponto = { x: number; y: number };
-export type Canto = "nw" | "ne" | "sw" | "se";
+
+// Oito alças: quatro cantos e quatro meios de lado.
+// Os cantos vêm primeiro porque são testados antes no clique — em camadas
+// pequenas as alças se sobrepõem e o canto deve ganhar a disputa.
+export type Alca = "nw" | "ne" | "se" | "sw" | "n" | "s" | "e" | "w";
 
 export interface Transformacao {
   x: number;
@@ -39,6 +43,7 @@ type Props = {
   raioPincel: number;
   camadaAtivaId: string | null;
   caixaCamada: CaixaCamada | null;
+  caixasReferencia: CaixaCamada[];
   onPintar: (
     camadaId: string,
     x: number,
@@ -53,30 +58,44 @@ type Props = {
   onTransformar: (camadaId: string, dados: Transformacao) => void;
 };
 
-// Tamanho das alças em pixels de TELA. Constante, independente do zoom:
-// alça que encolhe junto com a imagem fica impossível de acertar.
+const ALCAS: Alca[] = ["nw", "ne", "se", "sw", "n", "s", "e", "w"];
+
+// Tamanho e área de acerto das alças em pixels de TELA. Constantes,
+// independentes do zoom: alça que encolhe junto com a imagem é inacertável.
 const TAMANHO_ALCA = 8;
 const RAIO_ACERTO = 12;
 
-// Estado de um arraste de transformação em andamento.
+// Distância, em pixels de tela, em que o ímã começa a puxar.
+const LIMIAR_IMA_TELA = 6;
+
+const CURSOR_ALCA: Record<Alca, string> = {
+  nw: "nwse-resize",
+  se: "nwse-resize",
+  ne: "nesw-resize",
+  sw: "nesw-resize",
+  n: "ns-resize",
+  s: "ns-resize",
+  e: "ew-resize",
+  w: "ew-resize",
+};
+
 type Arraste =
   | {
       tipo: "mover";
-      inicio: Ponto; // coordenada da prancha onde o arraste começou
-      camadaInicial: {
-        x: number;
-        y: number;
-        escalaX: number;
-        escalaY: number;
-      };
+      inicio: Ponto;
+      camadaInicial: { x: number; y: number; escalaX: number; escalaY: number };
+      tamanho: { largura: number; altura: number };
     }
   | {
       tipo: "redimensionar";
-      canto: Canto;
+      alca: Alca;
       caixaInicial: CaixaCamada;
       fonteW: number;
       fonteH: number;
     };
+
+type Guias = { verticais: number[]; horizontais: number[] };
+const GUIAS_VAZIAS: Guias = { verticais: [], horizontais: [] };
 
 export default function Palco({
   prancha,
@@ -85,6 +104,7 @@ export default function Palco({
   raioPincel,
   camadaAtivaId,
   caixaCamada,
+  caixasReferencia,
   onPintar,
   onPoligono,
   onRetangulo,
@@ -106,6 +126,11 @@ export default function Palco({
     y1: number;
   } | null>(null);
   const arrasteRef = useRef<Arraste | null>(null);
+
+  // Guias ativas do ímã, em coordenadas da prancha.
+  // Ficam em ref e não em estado porque são lidas dentro do laço de desenho,
+  // sem precisar provocar um render extra a cada movimento do mouse.
+  const guiasRef = useRef<Guias>(GUIAS_VAZIAS);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -170,7 +195,36 @@ export default function Palco({
       ctx.lineWidth = 1;
       ctx.strokeRect(x + 0.5, y + 0.5, largura - 1, altura - 1);
 
-      // --- Contorno e alças da camada (só na ferramenta Mover) ---
+      // --- Guias do ímã, atrás do contorno da camada ---
+      const guias = guiasRef.current;
+      if (guias.verticais.length > 0 || guias.horizontais.length > 0) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(201,138,94,0.9)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+
+        for (const gx of guias.verticais) {
+          const topo = paraTela({ x: gx, y: 0 });
+          const base = paraTela({ x: gx, y: prancha.altura });
+          ctx.beginPath();
+          ctx.moveTo(topo.x, topo.y);
+          ctx.lineTo(base.x, base.y);
+          ctx.stroke();
+        }
+
+        for (const gy of guias.horizontais) {
+          const esq = paraTela({ x: 0, y: gy });
+          const dir = paraTela({ x: prancha.largura, y: gy });
+          ctx.beginPath();
+          ctx.moveTo(esq.x, esq.y);
+          ctx.lineTo(dir.x, dir.y);
+          ctx.stroke();
+        }
+
+        ctx.restore();
+      }
+
+      // --- Contorno e alças da camada (ferramenta Mover) ---
       if (ferramenta === "mover" && caixaCamada) {
         const a = paraTela({ x: caixaCamada.x, y: caixaCamada.y });
         const b = paraTela({
@@ -185,12 +239,11 @@ export default function Palco({
         ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
         ctx.setLineDash([]);
 
-        // Alças sólidas nos quatro cantos.
         ctx.fillStyle = "#c98a5e";
         ctx.strokeStyle = "#141417";
         ctx.lineWidth = 1.5;
-        for (const canto of CANTOS) {
-          const p = cantoTela(canto, a, b);
+        for (const alca of ALCAS) {
+          const p = alcaTela(alca, a, b);
           ctx.beginPath();
           ctx.rect(
             p.x - TAMANHO_ALCA / 2,
@@ -260,6 +313,9 @@ export default function Palco({
       observador.disconnect();
       cancelAnimationFrame(pedido);
     };
+    // caixasReferencia NÃO entra aqui de propósito: o array é recriado a cada
+    // render e provocaria um laço de redesenho. Ele só é lido nos manipuladores
+    // de ponteiro, que já enxergam o valor atual.
   }, [prancha, versao, ferramenta, caixaCamada]);
 
   useEffect(() => {
@@ -267,6 +323,7 @@ export default function Palco({
     retanguloRef.current = null;
     pintandoRef.current = false;
     arrasteRef.current = null;
+    guiasRef.current = GUIAS_VAZIAS;
     desenharRef.current();
   }, [ferramenta]);
 
@@ -301,19 +358,18 @@ export default function Palco({
     return {
       x: (base.x - camada.x) / camada.escalaX,
       y: (base.y - camada.y) / camada.escalaY,
-      // O raio do pincel é escolhido em pixels de tela; vira raio na camada.
-      raio: raioPincel / (escalaTela * ((camada.escalaX + camada.escalaY) / 2)),
+      raio:
+        raioPincel / (escalaTela * ((camada.escalaX + camada.escalaY) / 2)),
     };
   }
 
   /**
-   * Qual canto da camada está sob o ponteiro, se algum.
+   * Qual alça está sob o ponteiro, se alguma.
    * As alças são desenhadas em coordenada da ÁREA do palco, mas o mouse chega
-   * em coordenada da JANELA. Sem subtrair a posição da área, o teste de acerto
-   * compara sistemas diferentes e nunca encontra nada — era o defeito que
-   * impedia o cursor de mudar e o redimensionamento de começar.
+   * em coordenada da JANELA. Sem subtrair a posição da área, o teste compara
+   * sistemas diferentes e nunca acerta.
    */
-  function cantoSob(clientX: number, clientY: number): Canto | null {
+  function alcaSob(clientX: number, clientY: number): Alca | null {
     if (!caixaCamada) return null;
 
     const area = areaRef.current;
@@ -329,13 +385,13 @@ export default function Palco({
       y: caixaCamada.y + caixaCamada.altura,
     });
 
-    for (const canto of CANTOS) {
-      const p = cantoTela(canto, a, b);
+    for (const alca of ALCAS) {
+      const p = alcaTela(alca, a, b);
       if (
         Math.abs(localX - p.x) <= RAIO_ACERTO &&
         Math.abs(localY - p.y) <= RAIO_ACERTO
       ) {
-        return canto;
+        return alca;
       }
     }
     return null;
@@ -361,9 +417,9 @@ export default function Palco({
     if (ferramenta === "mover") {
       if (!camadaAtivaId || !caixaCamada) return;
 
-      const canto = cantoSob(evento.clientX, evento.clientY);
+      const alca = alcaSob(evento.clientX, evento.clientY);
 
-      if (canto) {
+      if (alca) {
         const camada = prancha.camadas.find((c) => c.id === camadaAtivaId);
         if (!camada) return;
 
@@ -374,7 +430,7 @@ export default function Palco({
         evento.currentTarget.setPointerCapture(evento.pointerId);
         arrasteRef.current = {
           tipo: "redimensionar",
-          canto,
+          alca,
           caixaInicial: { ...caixaCamada },
           fonteW,
           fonteH,
@@ -395,6 +451,10 @@ export default function Palco({
             y: camada.y,
             escalaX: camada.escalaX,
             escalaY: camada.escalaY,
+          },
+          tamanho: {
+            largura: caixaCamada.largura,
+            altura: caixaCamada.altura,
           },
         };
       }
@@ -435,7 +495,7 @@ export default function Palco({
     onPintar(camadaAtivaId, pincel.x, pincel.y, pincel.raio, modo, null);
   }
 
-    function aoMover(evento: EventoPonteiro<HTMLDivElement>) {
+  function aoMover(evento: EventoPonteiro<HTMLDivElement>) {
     const area = areaRef.current;
     if (!area) return;
 
@@ -447,23 +507,75 @@ export default function Palco({
 
       if (arraste.tipo === "mover") {
         area.style.cursor = "grabbing";
+
+        const brutoX = arraste.camadaInicial.x + (base.x - arraste.inicio.x);
+        const brutoY = arraste.camadaInicial.y + (base.y - arraste.inicio.y);
+
+        const { largura, altura } = arraste.tamanho;
+
+        let x = brutoX;
+        let y = brutoY;
+        let guiaX: number | null = null;
+        let guiaY: number | null = null;
+
+        // Alt durante o arraste desliga o ímã: caminho de escape para
+        // quando o usuário quer encostar a camada de propósito fora da guia.
+        if (!evento.altKey) {
+          const escalaTela = ajusteRef.current.escala || 1;
+          const limiar = LIMIAR_IMA_TELA / escalaTela;
+
+          const alvosX = [0, prancha.largura / 2, prancha.largura];
+          const alvosY = [0, prancha.altura / 2, prancha.altura];
+
+          for (const caixa of caixasReferencia) {
+            alvosX.push(caixa.x, caixa.x + caixa.largura / 2, caixa.x + caixa.largura);
+            alvosY.push(caixa.y, caixa.y + caixa.altura / 2, caixa.y + caixa.altura);
+          }
+
+          const resultadoX = imaEm(
+            [brutoX, brutoX + largura / 2, brutoX + largura],
+            alvosX,
+            limiar
+          );
+          const resultadoY = imaEm(
+            [brutoY, brutoY + altura / 2, brutoY + altura],
+            alvosY,
+            limiar
+          );
+
+          x = brutoX + resultadoX.deslocamento;
+          y = brutoY + resultadoY.deslocamento;
+          guiaX = resultadoX.guia;
+          guiaY = resultadoY.guia;
+        }
+
+        guiasRef.current = {
+          verticais: guiaX === null ? [] : [guiaX],
+          horizontais: guiaY === null ? [] : [guiaY],
+        };
+
+        const camadaAtual = prancha.camadas.find((c) => c.id === camadaAtivaId);
+        const semMudanca =
+          camadaAtual !== undefined && camadaAtual.x === x && camadaAtual.y === y;
+
         onTransformar(camadaAtivaId, {
-          x: arraste.camadaInicial.x + (base.x - arraste.inicio.x),
-          y: arraste.camadaInicial.y + (base.y - arraste.inicio.y),
+          x,
+          y,
           escalaX: arraste.camadaInicial.escalaX,
           escalaY: arraste.camadaInicial.escalaY,
         });
+
+        // Se o ímã travou a camada exatamente onde ela já estava, nenhum
+        // estado mudou e o React não redesenha. Forçamos o desenho aqui para
+        // a guia aparecer mesmo assim.
+        if (semMudanca) desenharRef.current();
         return;
       }
 
-      // Cursor coerente com o canto que está sendo arrastado.
-      area.style.cursor =
-        arraste.canto === "nw" || arraste.canto === "se"
-          ? "nwse-resize"
-          : "nesw-resize";
+      area.style.cursor = CURSOR_ALCA[arraste.alca];
 
       const r = calcularRedimensionamento(
-        arraste.canto,
+        arraste.alca,
         arraste.caixaInicial,
         base,
         evento.shiftKey,
@@ -482,18 +594,15 @@ export default function Palco({
 
     // --- Cursor conforme a zona sob o ponteiro (nenhum arraste ativo) ---
     if (ferramenta === "mover") {
-      const canto = cantoSob(evento.clientX, evento.clientY);
-      if (canto === "nw" || canto === "se") {
-        area.style.cursor = "nwse-resize";
-      } else if (canto === "ne" || canto === "sw") {
-        area.style.cursor = "nesw-resize";
+      const alca = alcaSob(evento.clientX, evento.clientY);
+      if (alca) {
+        area.style.cursor = CURSOR_ALCA[alca];
       } else {
         const base = telaParaPrancha(evento.clientX, evento.clientY);
         area.style.cursor = base && dentroDaCaixa(base) ? "move" : "default";
       }
     } else {
       // Limpa o cursor que "mover" deixou gravado no estilo inline.
-      // Sem esta linha, trocar para outra ferramenta mantém a seta de mover.
       area.style.cursor = "";
     }
 
@@ -547,6 +656,10 @@ export default function Palco({
   function aoSoltar() {
     if (arrasteRef.current) {
       arrasteRef.current = null;
+      // Limpa as guias e força o desenho: como a prancha não mudou,
+      // nenhum render aconteceria e as linhas ficariam na tela.
+      guiasRef.current = GUIAS_VAZIAS;
+      desenharRef.current();
       return;
     }
 
@@ -579,8 +692,6 @@ export default function Palco({
     }
   }
 
-  // O cursor base depende da ferramenta. Em "mover" ele é ajustado no
-  // movimento do ponteiro, conforme a zona sob o mouse.
   const cursorBase =
     ferramenta === "navegar"
       ? ""
@@ -612,67 +723,135 @@ export default function Palco({
 }
 
 // ---------------------------------------------------------------------------
-// Ajudantes de canto e redimensionamento
+// Ajudantes de alça, ímã e redimensionamento
 // ---------------------------------------------------------------------------
 
-const CANTOS: Canto[] = ["nw", "ne", "sw", "se"];
+/** Posição da alça na tela, dadas as duas pontas da caixa. */
+function alcaTela(alca: Alca, a: Ponto, b: Ponto): Ponto {
+  const meioX = (a.x + b.x) / 2;
+  const meioY = (a.y + b.y) / 2;
 
-function cantoTela(canto: Canto, a: Ponto, b: Ponto): Ponto {
-  const esquerda = canto === "nw" || canto === "sw";
-  const topo = canto === "nw" || canto === "ne";
-  return {
-    x: esquerda ? a.x : b.x,
-    y: topo ? a.y : b.y,
-  };
+  switch (alca) {
+    case "nw":
+      return { x: a.x, y: a.y };
+    case "n":
+      return { x: meioX, y: a.y };
+    case "ne":
+      return { x: b.x, y: a.y };
+    case "e":
+      return { x: b.x, y: meioY };
+    case "se":
+      return { x: b.x, y: b.y };
+    case "s":
+      return { x: meioX, y: b.y };
+    case "sw":
+      return { x: a.x, y: b.y };
+    case "w":
+      return { x: a.x, y: meioY };
+  }
 }
 
 /**
- * Calcula a nova caixa ao arrastar um canto.
- * O canto oposto fica fixo (âncora) — é o comportamento esperado em editores.
- * Com "proporcional" verdadeiro, a largura e a altura mantêm a proporção
- * original da imagem, usando a maior variação como referência.
+ * Ímã de um eixo.
+ * Recebe os pontos que a camada oferece (esquerda, centro, direita) e as
+ * linhas de referência. Devolve o deslocamento necessário para encostar e
+ * qual guia usar — ou zero quando nada está perto o bastante.
+ */
+function imaEm(
+  valores: number[],
+  alvos: number[],
+  limiar: number
+): { deslocamento: number; guia: number | null } {
+  let melhorDistancia = limiar + 1;
+  let deslocamento = 0;
+  let guia: number | null = null;
+
+  for (const valor of valores) {
+    for (const alvo of alvos) {
+      const distancia = Math.abs(alvo - valor);
+      if (distancia < melhorDistancia) {
+        melhorDistancia = distancia;
+        deslocamento = alvo - valor;
+        guia = alvo;
+      }
+    }
+  }
+
+  if (melhorDistancia > limiar) return { deslocamento: 0, guia: null };
+  return { deslocamento, guia };
+}
+
+/**
+ * Calcula a nova caixa ao arrastar uma das oito alças.
+ * As bordas opostas às alças ficam paradas (âncora).
+ * Nas alças de lado, só um eixo se move; o outro permanece.
+ * Com "proporcional", a escala é calculada pelo eixo que mudou e o outro
+ * eixo acompanha, mantendo a forma da imagem.
  */
 function calcularRedimensionamento(
-  canto: Canto,
+  alca: Alca,
   inicial: CaixaCamada,
   ponteiro: Ponto,
   proporcional: boolean,
   fonteW: number,
   fonteH: number
 ): CaixaCamada & { escalaX: number; escalaY: number } {
-  const direita = inicial.x + inicial.largura;
-  const baixo = inicial.y + inicial.altura;
+  const moveEsquerda = alca === "nw" || alca === "w" || alca === "sw";
+  const moveDireita = alca === "ne" || alca === "e" || alca === "se";
+  const moveTopo = alca === "nw" || alca === "n" || alca === "ne";
+  const moveBaixo = alca === "sw" || alca === "s" || alca === "se";
 
   let esquerda = inicial.x;
   let topo = inicial.y;
-  let direitaFinal = direita;
-  let baixoFinal = baixo;
+  let direita = inicial.x + inicial.largura;
+  let baixo = inicial.y + inicial.altura;
 
-  if (canto === "nw" || canto === "sw") esquerda = ponteiro.x;
-  else direitaFinal = ponteiro.x;
-
-  if (canto === "nw" || canto === "ne") topo = ponteiro.y;
-  else baixoFinal = ponteiro.y;
+  if (moveEsquerda) esquerda = ponteiro.x;
+  if (moveDireita) direita = ponteiro.x;
+  if (moveTopo) topo = ponteiro.y;
+  if (moveBaixo) baixo = ponteiro.y;
 
   // Mínimo de 4 px: evita escala zero ou negativa, que apagaria a camada.
-  let largura = Math.max(4, direitaFinal - esquerda);
-  let altura = Math.max(4, baixoFinal - topo);
+  let largura = Math.max(4, direita - esquerda);
+  let altura = Math.max(4, baixo - topo);
 
   if (proporcional && fonteW > 0 && fonteH > 0) {
-    const proporcao = fonteW / fonteH;
+    const escalaXBruta = largura / fonteW;
+    const escalaYBruta = altura / fonteH;
 
-    if (largura / altura > proporcao) {
-      altura = largura / proporcao;
+    let escala: number;
+    if (moveEsquerda || moveDireita) {
+      // Canto (dois eixos) → o eixo que mais variou manda.
+      // Lado horizontal (um eixo) → o próprio eixo horizontal manda.
+      escala =
+        moveTopo || moveBaixo
+          ? Math.abs(escalaXBruta - 1) >= Math.abs(escalaYBruta - 1)
+            ? escalaXBruta
+            : escalaYBruta
+          : escalaXBruta;
     } else {
-      largura = altura * proporcao;
+      escala = escalaYBruta;
     }
 
-    // Reancora no canto oposto depois de ajustar a proporção.
-    if (canto === "nw" || canto === "sw") esquerda = direitaFinal - largura;
-    else direitaFinal = esquerda + largura;
+    largura = Math.max(4, fonteW * escala);
+    altura = Math.max(4, fonteH * escala);
 
-    if (canto === "nw" || canto === "ne") topo = baixoFinal - altura;
-    else baixoFinal = topo + altura;
+    // Reancora mantendo parada a borda oposta à alça arrastada.
+    if (moveEsquerda) esquerda = direita - largura;
+    else if (moveDireita) direita = esquerda + largura;
+    else {
+      const centro = (esquerda + direita) / 2;
+      esquerda = centro - largura / 2;
+      direita = centro + largura / 2;
+    }
+
+    if (moveTopo) topo = baixo - altura;
+    else if (moveBaixo) baixo = topo + altura;
+    else {
+      const centro = (topo + baixo) / 2;
+      topo = centro - altura / 2;
+      baixo = centro + altura / 2;
+    }
   }
 
   return {

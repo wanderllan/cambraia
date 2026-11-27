@@ -629,7 +629,7 @@ export default function Home() {
     setAba("editar");
   }
 
-    // Caixa da camada selecionada em coordenadas da prancha.
+  // Caixa da camada selecionada em coordenadas da prancha.
   // Calculada a cada render: obterFonte devolve os pixels reais da camada,
   // que o palco não conhece (ele só recebe a prancha e a versão).
   const caixaCamada: CaixaCamada | null = (() => {
@@ -643,6 +643,30 @@ export default function Home() {
       largura: fonte.width * camadaSelecionada.escalaX,
       altura: fonte.height * camadaSelecionada.escalaY,
     };
+  })();
+  
+    // Caixas das OUTRAS camadas visíveis: são as referências do ímã.
+  // Camada oculta não entra porque o usuário não a vê — grudar numa linha
+  // invisível confunde mais do que ajuda.
+  const caixasReferencia: CaixaCamada[] = (() => {
+    if (!prancha) return [];
+
+    const lista: CaixaCamada[] = [];
+    for (const camada of prancha.camadas) {
+      if (camada.id === selecionadaId) continue;
+      if (!camada.visivel) continue;
+
+      const fonte = obterFonte(camada.id);
+      if (!fonte) continue;
+
+      lista.push({
+        x: camada.x,
+        y: camada.y,
+        largura: fonte.width * camada.escalaX,
+        altura: fonte.height * camada.escalaY,
+      });
+    }
+    return lista;
   })();
 
   const camadaTemMascara = camadaSelecionada
@@ -780,13 +804,14 @@ export default function Home() {
       )}
 
       <div className="flex min-h-0 flex-1">
-          <Palco
+        <Palco
           prancha={prancha}
           versao={versao}
           ferramenta={ferramenta}
           raioPincel={raioPincel}
           camadaAtivaId={selecionadaId}
           caixaCamada={caixaCamada}
+          caixasReferencia={caixasReferencia}
           onPintar={pintar}
           onPoligono={aplicarPoligono}
           onRetangulo={aplicarRetangulo}
