@@ -30,12 +30,17 @@ import {
   limparNitidezes,
 } from "@/engine/nitidez";
 import {
+  aplicarCanvasNaMascara,
+  inverterMascara,
   limparMascara,
   limparMascaras,
   pintarMascara,
+  pintarPoligonoNaMascara,
+  pintarRetanguloNaMascara,
   removerMascara,
   temMascara,
 } from "@/engine/mascaras";
+import { selecionarPorCor } from "@/engine/varinha";
 import { useSessao } from "@/cloud/useSessao";
 import Palco from "@/canvas/Palco";
 import type { Ferramenta } from "@/canvas/Palco";
@@ -72,6 +77,7 @@ export default function Home() {
 
   const [ferramenta, setFerramenta] = useState<Ferramenta>("navegar");
   const [raioPincel, setRaioPincel] = useState(40);
+    const [tolerancia, setTolerancia] = useState(24);
   const [calculando, setCalculando] = useState(false);
 
   const [receita, setReceita] = useState<Receita>(() => receitaVazia());
@@ -347,6 +353,100 @@ export default function Home() {
     setVersao((v) => v + 1);
   }
 
+    // Converte um ponto da prancha para dentro da imagem da camada.
+  // A máscara é do tamanho da imagem original, não da prancha.
+  function paraCamada(
+    camada: { x: number; y: number; escala: number },
+    ponto: { x: number; y: number }
+  ) {
+    return {
+      x: (ponto.x - camada.x) / camada.escala,
+      y: (ponto.y - camada.y) / camada.escala,
+    };
+  }
+
+  function aplicarPoligono(pontos: { x: number; y: number }[]) {
+    if (!camadaSelecionada) return;
+    const fonte = obterFonte(camadaSelecionada.id);
+    if (!fonte) return;
+
+    const locais = pontos.map((p) => paraCamada(camadaSelecionada, p));
+    pintarPoligonoNaMascara(
+      camadaSelecionada.id,
+      fonte.width,
+      fonte.height,
+      locais
+    );
+    setVersao((v) => v + 1);
+  }
+
+  function aplicarRetangulo(
+    x: number,
+    y: number,
+    largura: number,
+    altura: number
+  ) {
+    if (!camadaSelecionada) return;
+    const fonte = obterFonte(camadaSelecionada.id);
+    if (!fonte) return;
+
+    const canto = paraCamada(camadaSelecionada, { x, y });
+    const escala = camadaSelecionada.escala;
+
+    pintarRetanguloNaMascara(
+      camadaSelecionada.id,
+      fonte.width,
+      fonte.height,
+      canto.x,
+      canto.y,
+      largura / escala,
+      altura / escala
+    );
+    setVersao((v) => v + 1);
+  }
+
+  function aplicarVarinha(x: number, y: number) {
+    if (!prancha || !camadaSelecionada) return;
+
+    const fonte = obterFonte(camadaSelecionada.id);
+    if (!fonte) return;
+
+    const dentro = paraCamada(camadaSelecionada, { x, y });
+    const px = Math.round(dentro.x);
+    const py = Math.round(dentro.y);
+
+    const resultado = selecionarPorCor(fonte, px, py, tolerancia);
+
+    if (!resultado.ok || !resultado.canvas) {
+      setErro(resultado.motivo ?? "Não foi possível selecionar.");
+      return;
+    }
+
+    setErro(null);
+    aplicarCanvasNaMascara(
+      camadaSelecionada.id,
+      fonte.width,
+      fonte.height,
+      resultado.canvas
+    );
+    setVersao((v) => v + 1);
+    setAviso(
+      `Varinha: ${resultado.selecionados ?? 0} pixels apagados. Se apagou o que queria manter, clique em Inverter.`
+    );
+  }
+
+  function inverterMascaraDaCamada() {
+    if (!camadaSelecionada) return;
+
+    if (!temMascara(camadaSelecionada.id)) {
+      setErro("Esta camada ainda não tem máscara para inverter.");
+      return;
+    }
+
+    inverterMascara(camadaSelecionada.id);
+    setVersao((v) => v + 1);
+  }
+
   async function importarReceita(texto: string) {
     if (!prancha) {
       setErro("Abra uma imagem antes de aplicar uma receita.");
@@ -454,7 +554,10 @@ export default function Home() {
           onFerramenta={setFerramenta}
           raioPincel={raioPincel}
           onRaio={setRaioPincel}
+          tolerancia={tolerancia}
+          onTolerancia={setTolerancia}
           onLimparMascara={limparMascaraDaCamada}
+          onInverterMascara={inverterMascaraDaCamada}
           temMascara={camadaTemMascara}
           calculando={calculando}
         />
@@ -513,6 +616,9 @@ export default function Home() {
           raioPincel={raioPincel}
           camadaAtivaId={selecionadaId}
           onPintar={pintar}
+          onPoligono={aplicarPoligono}
+          onRetangulo={aplicarRetangulo}
+          onVarinha={aplicarVarinha}
         />
 
         <aside className="flex w-80 shrink-0 flex-col overflow-hidden border-l border-white/10">
