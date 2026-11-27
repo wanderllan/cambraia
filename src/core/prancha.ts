@@ -6,7 +6,7 @@ export interface Ajustes {
   exposicao: number; // -100 a 100
   contraste: number; // -100 a 100
   saturacao: number; // -100 a 100
-  nitidez: number;   // 0 a 100 (só positivo: não existe "desfocar" no MVP)
+  nitidez: number;   // 0 a 100
 }
 
 export const AJUSTES_NEUTROS: Ajustes = {
@@ -20,11 +20,14 @@ export interface Camada {
   id: string;
   nome: string;
   visivel: boolean;
-  opacidade: number; // 0 = invisível, 1 = totalmente opaca
+  opacidade: number;
   ajustes: Ajustes;
   x: number;
   y: number;
-  escala: number;
+  // Duas escalas em vez de uma: sem isso não existe redimensionar,
+  // só crescer e encolher proporcionalmente.
+  escalaX: number;
+  escalaY: number;
 }
 
 export interface Prancha {
@@ -44,7 +47,8 @@ export function criarCamada(nome: string): Camada {
     ajustes: { ...AJUSTES_NEUTROS },
     x: 0,
     y: 0,
-    escala: 1,
+    escalaX: 1,
+    escalaY: 1,
   };
 }
 
@@ -86,7 +90,7 @@ export function camadaTemAjuste(camada: Camada): boolean {
   );
 }
 
-/** Descreve os ajustes em linguagem legível. Alimenta os cartões da Receita na E3. */
+/** Descreve os ajustes em linguagem legível. Alimenta os cartões da Receita. */
 export function descreverAjustes(camada: Camada): string[] {
   const a = camada.ajustes;
   const partes: string[] = [];

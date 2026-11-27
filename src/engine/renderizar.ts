@@ -7,8 +7,6 @@ import { obterFonte } from "@/engine/fontes";
 import { obterNitidez } from "@/engine/nitidez";
 import { obterMascara } from "@/engine/mascaras";
 
-// Canvas reaproveitados: criar um canvas novo a cada quadro custa memória
-// e provoca engasgo quando o usuário arrasta um controle.
 let telaComposta: HTMLCanvasElement | null = null;
 let telaCamada: HTMLCanvasElement | null = null;
 
@@ -46,18 +44,19 @@ export function renderizarPrancha(prancha: Prancha): HTMLCanvasElement {
     const original = obterFonte(camada.id);
     if (!original) continue;
 
-    // Usa a versão nítida só se ela já foi calculada para o valor atual.
-    const nítida = obterNitidez(camada.id, camada.ajustes.nitidez);
-    const fonte = nítida ?? original;
+    const nitida = obterNitidez(camada.id, camada.ajustes.nitidez);
+    const fonte = nitida ?? original;
 
     const mascara = obterMascara(camada.id);
 
-    const largura = fonte.width * camada.escala;
-    const altura = fonte.height * camada.escala;
+    // Duas escalas independentes: cada eixo usa a sua.
+    const largura = fonte.width * camada.escalaX;
+    const altura = fonte.height * camada.escalaY;
+
+    // Camada invisível por transformação inválida não deve quebrar o desenho.
+    if (largura <= 0 || altura <= 0) continue;
 
     if (mascara) {
-      // Caminho com máscara: monta a camada numa tela separada,
-      // recorta pela máscara e só então desenha na composição.
       telaCamada = obterTela(telaCamada, fonte.width, fonte.height);
       const ctxCamada = telaCamada.getContext("2d");
       if (!ctxCamada) continue;
@@ -72,7 +71,6 @@ export function renderizarPrancha(prancha: Prancha): HTMLCanvasElement {
       ctxCamada.drawImage(fonte, 0, 0);
       ctxCamada.filter = "none";
 
-      // destination-out remove da camada tudo que estiver pintado na máscara.
       ctxCamada.globalCompositeOperation = "destination-out";
       ctxCamada.drawImage(mascara, 0, 0, fonte.width, fonte.height);
       ctxCamada.globalCompositeOperation = "source-over";

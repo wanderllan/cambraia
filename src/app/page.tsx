@@ -47,7 +47,7 @@ import {
 import { selecionarPorCor } from "@/engine/varinha";
 import { useSessao } from "@/cloud/useSessao";
 import Palco from "@/canvas/Palco";
-import type { Ferramenta } from "@/canvas/Palco";
+import type { CaixaCamada, Ferramenta, Transformacao } from "@/canvas/Palco";
 import PainelCamadas from "@/ui/PainelCamadas";
 import PainelAjustes from "@/ui/PainelAjustes";
 import PainelReceita from "@/ui/PainelReceita";
@@ -288,7 +288,7 @@ export default function Home() {
     }
 
     const camada = criarCamada(resultado.nome);
-    const escala = Math.min(
+    const encaixe = Math.min(
       1,
       prancha.largura / resultado.largura,
       prancha.altura / resultado.altura
@@ -298,7 +298,10 @@ export default function Home() {
 
     setPrancha({
       ...prancha,
-      camadas: [...prancha.camadas, { ...camada, escala }],
+      camadas: [
+        ...prancha.camadas,
+        { ...camada, escalaX: encaixe, escalaY: encaixe },
+      ],
     });
     setSelecionadaId(camada.id);
   }
@@ -438,15 +441,15 @@ export default function Home() {
     setVersao((v) => v + 1);
   }
 
-    // Converte um ponto da prancha para dentro da imagem da camada.
+  // Converte um ponto da prancha para dentro da imagem da camada.
   // A máscara é do tamanho da imagem original, não da prancha.
   function paraCamada(
-    camada: { x: number; y: number; escala: number },
+    camada: { x: number; y: number; escalaX: number; escalaY: number },
     ponto: { x: number; y: number }
   ) {
     return {
-      x: (ponto.x - camada.x) / camada.escala,
-      y: (ponto.y - camada.y) / camada.escala,
+      x: (ponto.x - camada.x) / camada.escalaX,
+      y: (ponto.y - camada.y) / camada.escalaY,
     };
   }
 
@@ -476,7 +479,6 @@ export default function Home() {
     if (!fonte) return;
 
     const canto = paraCamada(camadaSelecionada, { x, y });
-    const escala = camadaSelecionada.escala;
 
     pintarRetanguloNaMascara(
       camadaSelecionada.id,
@@ -484,8 +486,8 @@ export default function Home() {
       fonte.height,
       canto.x,
       canto.y,
-      largura / escala,
-      altura / escala
+      largura / camadaSelecionada.escalaX,
+      altura / camadaSelecionada.escalaY
     );
     setVersao((v) => v + 1);
   }
@@ -530,6 +532,51 @@ export default function Home() {
 
     inverterMascara(camadaSelecionada.id);
     setVersao((v) => v + 1);
+  }
+
+  function transformarCamada(camadaId: string, dados: Transformacao) {
+    if (!prancha) return;
+
+    // Ignora chamadas com valores idênticos: o arraste dispara muitos eventos
+    // por segundo e cada um provocaria um redesenho completo sem necessidade.
+    const atual = prancha.camadas.find((c) => c.id === camadaId);
+    if (
+      atual &&
+      atual.x === dados.x &&
+      atual.y === dados.y &&
+      atual.escalaX === dados.escalaX &&
+      atual.escalaY === dados.escalaY
+    ) {
+      return;
+    }
+
+    setPrancha(atualizarCamada(prancha, camadaId, dados));
+  }
+
+  function encaixarNaPrancha() {
+    if (!prancha || !camadaSelecionada) return;
+
+    const fonte = obterFonte(camadaSelecionada.id);
+    if (!fonte || fonte.width === 0 || fonte.height === 0) return;
+
+    // Escala que faz a camada caber inteira dentro da prancha, sem ampliar.
+    const escala = Math.min(
+      1,
+      prancha.largura / fonte.width,
+      prancha.altura / fonte.height
+    );
+
+    const largura = fonte.width * escala;
+    const altura = fonte.height * escala;
+
+    transformarCamada(camadaSelecionada.id, {
+      x: (prancha.largura - largura) / 2,
+      y: (prancha.altura - altura) / 2,
+      escalaX: escala,
+      escalaY: escala,
+    });
+    setVersao((v) => v + 1);
+    setAviso("Camada reencaixada no centro da prancha.");
   }
 
   async function importarReceita(texto: string) {
@@ -581,6 +628,22 @@ export default function Home() {
     );
     setAba("editar");
   }
+
+    // Caixa da camada selecionada em coordenadas da prancha.
+  // Calculada a cada render: obterFonte devolve os pixels reais da camada,
+  // que o palco não conhece (ele só recebe a prancha e a versão).
+  const caixaCamada: CaixaCamada | null = (() => {
+    if (!camadaSelecionada) return null;
+    const fonte = obterFonte(camadaSelecionada.id);
+    if (!fonte) return null;
+
+    return {
+      x: camadaSelecionada.x,
+      y: camadaSelecionada.y,
+      largura: fonte.width * camadaSelecionada.escalaX,
+      altura: fonte.height * camadaSelecionada.escalaY,
+    };
+  })();
 
   const camadaTemMascara = camadaSelecionada
     ? temMascara(camadaSelecionada.id)
@@ -655,7 +718,7 @@ export default function Home() {
       </header>
 
       {prancha && (
-        <BarraFerramentas
+                <BarraFerramentas
           ferramenta={ferramenta}
           onFerramenta={setFerramenta}
           raioPincel={raioPincel}
@@ -664,7 +727,9 @@ export default function Home() {
           onTolerancia={setTolerancia}
           onLimparMascara={limparMascaraDaCamada}
           onInverterMascara={inverterMascaraDaCamada}
+          onEncaixar={encaixarNaPrancha}
           temMascara={camadaTemMascara}
+          temCamada={camadaSelecionada !== null}
           calculando={calculando}
         />
       )}
@@ -715,16 +780,18 @@ export default function Home() {
       )}
 
       <div className="flex min-h-0 flex-1">
-        <Palco
+          <Palco
           prancha={prancha}
           versao={versao}
           ferramenta={ferramenta}
           raioPincel={raioPincel}
           camadaAtivaId={selecionadaId}
+          caixaCamada={caixaCamada}
           onPintar={pintar}
           onPoligono={aplicarPoligono}
           onRetangulo={aplicarRetangulo}
           onVarinha={aplicarVarinha}
+          onTransformar={transformarCamada}
         />
 
         <aside className="flex w-80 shrink-0 flex-col overflow-hidden border-l border-white/10">

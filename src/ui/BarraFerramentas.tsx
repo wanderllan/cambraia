@@ -12,12 +12,19 @@ type Props = {
   onTolerancia: (v: number) => void;
   onLimparMascara: () => void;
   onInverterMascara: () => void;
+  onEncaixar: () => void;
   temMascara: boolean;
+  temCamada: boolean;
   calculando: boolean;
 };
 
 const BOTOES: { valor: Ferramenta; rotulo: string; dica: string }[] = [
   { valor: "navegar", rotulo: "Navegar", dica: "Só olhar a imagem" },
+  {
+    valor: "mover",
+    rotulo: "Mover",
+    dica: "Arraste para mover a camada; use os cantos para redimensionar (Shift mantém a proporção)",
+  },
   {
     valor: "ocultar",
     rotulo: "Pincel −",
@@ -54,7 +61,9 @@ export default function BarraFerramentas({
   onTolerancia,
   onLimparMascara,
   onInverterMascara,
+  onEncaixar,
   temMascara,
+  temCamada,
   calculando,
 }: Props) {
   const ehPincel = ferramenta === "ocultar" || ferramenta === "revelar";
@@ -107,6 +116,18 @@ export default function BarraFerramentas({
           />
           <span className="w-8 tabular-nums">{tolerancia}</span>
         </label>
+      )}
+
+      {ferramenta === "mover" && (
+        <button
+          type="button"
+          onClick={onEncaixar}
+          disabled={!temCamada}
+          title="Devolve a camada ao centro, no tamanho que cabe na prancha"
+          className="rounded border border-white/15 px-2.5 py-1 text-[11px] hover:bg-white/5 disabled:pointer-events-none disabled:opacity-40"
+        >
+          Encaixar na prancha
+        </button>
       )}
 
       <button
