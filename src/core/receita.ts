@@ -281,3 +281,56 @@ export function lerReceita(texto: string): LeituraReceita {
     },
   };
 }
+
+/**
+ * Aplica a receita sobre uma prancha em estado LIMPO.
+ * Zera ajustes, opacidade e visibilidade de todas as camadas antes de aplicar
+ * o consolidado. É o que faz "desfazer" devolver exatamente o estado anterior,
+ * em vez de deixar resíduo dos passos que foram removidos.
+ */
+export function aplicarReceitaSobreLimpo(
+  prancha: Prancha,
+  receita: Receita
+): Prancha {
+  const limpa: Prancha = {
+    ...prancha,
+    camadas: prancha.camadas.map((camada) => ({
+      ...camada,
+      visivel: true,
+      opacidade: 1,
+      ajustes: { ...AJUSTES_NEUTROS },
+    })),
+  };
+
+  return aplicarReceita(limpa, receita).prancha;
+}
+
+/**
+ * Devolve uma receita sem o último passo, junto com o passo removido.
+ * O passo volta para quem chamou porque é ele que alimenta a pilha de refazer.
+ */
+export function tirarUltimoPasso(receita: Receita): {
+  receita: Receita;
+  removido: PassoReceita | null;
+} {
+  if (receita.passos.length === 0) {
+    return { receita, removido: null };
+  }
+
+  return {
+    receita: { ...receita, passos: receita.passos.slice(0, -1) },
+    removido: receita.passos[receita.passos.length - 1],
+  };
+}
+
+/**
+ * Recoloca um passo no fim da receita, SEM fundir com o anterior.
+ * A fusão existe para o arraste do slider; refazer precisa do passo exato
+ * que foi desfeito, senão dois cliques em "refazer" viram um só.
+ */
+export function recolocarPasso(
+  receita: Receita,
+  passo: PassoReceita
+): Receita {
+  return { ...receita, passos: [...receita.passos, passo] };
+}

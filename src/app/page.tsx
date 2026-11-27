@@ -1,7 +1,7 @@
 // src/app/page.tsx
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ChangeEvent } from "react";
 import { abrirArquivoDeImagem } from "@/formats/imagem";
 import {
@@ -14,9 +14,13 @@ import type { Ajustes, Prancha } from "@/core/prancha";
 import {
   adicionarPasso,
   aplicarReceita,
+  aplicarReceitaSobreLimpo,
   lerReceita,
+  recolocarPasso,
   receitaVazia,
+  tirarUltimoPasso,
 } from "@/core/receita";
+import { descreverPasso } from "@/core/receita";
 import type { PassoReceita, Receita } from "@/core/receita";
 import {
   guardarFonte,
@@ -81,6 +85,10 @@ export default function Home() {
   const [calculando, setCalculando] = useState(false);
 
   const [receita, setReceita] = useState<Receita>(() => receitaVazia());
+    // Passos que foram desfeitos e podem ser refeitos.
+  // É limpa sempre que o usuário faz uma edição nova — não se refaz
+  // um caminho que a pessoa abandonou.
+  const [pilhaRefazer, setPilhaRefazer] = useState<PassoReceita[]>([]);
 
   // Projeto aberto da nuvem que ainda espera a imagem base.
   const [receitaPendente, setReceitaPendente] = useState<Receita | null>(null);
@@ -90,13 +98,87 @@ export default function Home() {
   const camadaSelecionada =
     prancha?.camadas.find((c) => c.id === selecionadaId) ?? null;
 
+    // Atalhos de teclado. Ficam no nível da página, então funcionam em
+  // qualquer aba do painel — mas nunca enquanto o foco está num campo
+  // de texto, senão o Ctrl+Z do navegador seria capturado.
+  useEffect(() => {
+    function aoTeclar(evento: KeyboardEvent) {
+      const alvo = evento.target as HTMLElement | null;
+      const digitando =
+        alvo?.tagName === "INPUT" ||
+        alvo?.tagName === "TEXTAREA" ||
+        alvo?.isContentEditable === true;
+
+      if (digitando) return;
+
+      const ctrl = evento.ctrlKey || evento.metaKey;
+      if (!ctrl) return;
+
+      const tecla = evento.key.toLowerCase();
+
+      if (tecla === "z" && !evento.shiftKey) {
+        evento.preventDefault();
+        desfazer();
+      } else if ((tecla === "z" && evento.shiftKey) || tecla === "y") {
+        evento.preventDefault();
+        refazer();
+      }
+    }
+
+    window.addEventListener("keydown", aoTeclar);
+    return () => window.removeEventListener("keydown", aoTeclar);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prancha, receita, pilhaRefazer]);
+
   function registrar(passo: PassoReceita) {
     setReceita((atual) => adicionarPasso(atual, passo));
+    // Edição nova invalida o futuro que estava guardado.
+    setPilhaRefazer([]);
   }
 
   // A data é gerada dentro de evento de usuário, nunca na renderização.
   function novaReceita(nome: string): Receita {
     return receitaVazia(nome, new Date().toISOString());
+  }
+
+    function desfazer() {
+    if (!prancha) return;
+
+    const { receita: nova, removido } = tirarUltimoPasso(receita);
+    if (!removido) {
+      setAviso("Não há nada para desfazer.");
+      return;
+    }
+
+    // Remonta a imagem a partir dos passos que sobraram.
+    const resultado = aplicarReceitaSobreLimpo(prancha, nova);
+
+    setReceita(nova);
+    setPilhaRefazer((atual) => [...atual, removido]);
+    setPrancha(resultado);
+    setVersao((v) => v + 1);
+    setAviso(`Desfeito: ${descreverPasso(removido)}.`);
+    recalcularNitidez(resultado);
+  }
+
+  function refazer() {
+    if (!prancha) return;
+
+    const passo = pilhaRefazer[pilhaRefazer.length - 1];
+    if (!passo) {
+      setAviso("Não há nada para refazer.");
+      return;
+    }
+
+    const nova = recolocarPasso(receita, passo);
+    const resultado = aplicarReceitaSobreLimpo(prancha, nova);
+
+    setReceita(nova);
+    setPilhaRefazer((atual) => atual.slice(0, -1));
+    setPrancha(resultado);
+    setVersao((v) => v + 1);
+    setAviso(`Refeito: ${descreverPasso(passo)}.`);
+    recalcularNitidez(resultado);
   }
 
   function indiceDaCamada(id: string): number {
@@ -109,8 +191,10 @@ export default function Home() {
   async function recalcularNitidez(alvo: Prancha) {
     setCalculando(true);
     for (const camada of alvo.camadas) {
+      // Esquece SEMPRE, mesmo quando a nitidez agora é zero.
+      // Sem esta linha, desfazer um passo de nitidez não teria efeito visível.
+      esquecerNitidez(camada.id);
       if (camada.ajustes.nitidez > 0) {
-        esquecerNitidez(camada.id);
         await aplicarNitidez(camada.id, camada.ajustes.nitidez);
       }
     }
@@ -182,6 +266,7 @@ export default function Home() {
 
     setPrancha(nova);
     setReceita(novaReceita(resultado.nome));
+    setPilhaRefazer([]);
     setAba("editar");
     setVersao((v) => v + 1);
   }
@@ -507,6 +592,27 @@ export default function Home() {
         <span className="text-sm font-semibold tracking-wide text-[#c98a5e]">
           CAMBRAIA
         </span>
+
+                <div className="flex overflow-hidden rounded border border-white/15">
+          <button
+            type="button"
+            onClick={desfazer}
+            disabled={!prancha || receita.passos.length === 0}
+            title="Desfazer (Ctrl + Z)"
+            className="px-2 py-1 text-sm hover:bg-white/5 disabled:pointer-events-none disabled:opacity-30"
+          >
+            ↶
+          </button>
+          <button
+            type="button"
+            onClick={refazer}
+            disabled={!prancha || pilhaRefazer.length === 0}
+            title="Refazer (Ctrl + Shift + Z)"
+            className="border-l border-white/15 px-2 py-1 text-sm hover:bg-white/5 disabled:pointer-events-none disabled:opacity-30"
+          >
+            ↷
+          </button>
+        </div>
 
         <label className="cursor-pointer rounded border border-white/15 px-3 py-1.5 text-sm hover:bg-white/5">
           {prancha ? "Nova prancha" : "Abrir imagem"}
