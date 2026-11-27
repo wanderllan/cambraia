@@ -110,3 +110,49 @@ export function limparNitidezes(): void {
   for (const item of cache.values()) item.bitmap.close();
   cache.clear();
 }
+
+/**
+ * Aplica nitidez em um bitmap SEM cache e SEM registrar em camada.
+ * Usada pelo lote, onde cada imagem é temporária e não deve ocupar o
+ * cache do editor. Devolve null se não for possível processar.
+ */
+export async function aplicarNitidezEmBitmap(
+  bitmap: ImageBitmap,
+  valor: number
+): Promise<ImageBitmap | null> {
+  if (valor <= 0) return null;
+
+  const tela = document.createElement("canvas");
+  tela.width = bitmap.width;
+  tela.height = bitmap.height;
+
+  const ctx = tela.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+
+  ctx.drawImage(bitmap, 0, 0);
+  const dados = ctx.getImageData(0, 0, tela.width, tela.height);
+
+  const id = proximoId++;
+
+  const resposta = await new Promise<Uint8ClampedArray | null>((resolver) => {
+    esperando.set(id, resolver);
+    obterTrabalhador().postMessage(
+      {
+        id,
+        dados: dados.data,
+        largura: tela.width,
+        altura: tela.height,
+        intensidade: valor,
+      },
+      [dados.data.buffer]
+    );
+  });
+
+  if (!resposta) return null;
+
+  // Mesma correção de tipagem do ImageData que já aplicamos antes.
+  const imagem = ctx.createImageData(tela.width, tela.height);
+  imagem.data.set(resposta);
+
+  return createImageBitmap(imagem);
+}

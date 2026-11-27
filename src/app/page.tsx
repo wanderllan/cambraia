@@ -43,18 +43,20 @@ import PainelCamadas from "@/ui/PainelCamadas";
 import PainelAjustes from "@/ui/PainelAjustes";
 import PainelReceita from "@/ui/PainelReceita";
 import PainelExportar from "@/ui/PainelExportar";
+import PainelLote from "@/ui/PainelLote";
 import PainelConta from "@/ui/PainelConta";
 import BarraFerramentas from "@/ui/BarraFerramentas";
 
 const ACEITOS =
   "image/png,image/jpeg,image/webp,image/avif,image/gif,image/bmp";
 
-type Aba = "editar" | "receita" | "exportar" | "conta";
+type Aba = "editar" | "receita" | "exportar" | "lote" | "conta";
 
 const ABAS: { id: Aba; rotulo: string }[] = [
   { id: "editar", rotulo: "Editar" },
   { id: "receita", rotulo: "Receita" },
   { id: "exportar", rotulo: "Exportar" },
+  { id: "lote", rotulo: "Lote" },
   { id: "conta", rotulo: "Conta" },
 ];
 
@@ -513,14 +515,14 @@ export default function Home() {
           onPintar={pintar}
         />
 
-        <aside className="flex w-72 shrink-0 flex-col overflow-hidden border-l border-white/10">
+        <aside className="flex w-80 shrink-0 flex-col overflow-hidden border-l border-white/10">
           <nav className="flex shrink-0 border-b border-white/10">
             {ABAS.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setAba(item.id)}
-                className={`flex-1 px-1 py-2 text-[11px] ${
+                className={`flex-1 px-0.5 py-2 text-[10px] ${
                   aba === item.id
                     ? "border-b-2 border-[#c98a5e] text-[#e0a377]"
                     : "text-neutral-400 hover:bg-white/5"
@@ -577,6 +579,8 @@ export default function Home() {
                   Abra uma imagem para exportar.
                 </p>
               ))}
+
+            {aba === "lote" && <PainelLote receita={receita} />}
 
             {aba === "conta" && (
               <PainelConta
