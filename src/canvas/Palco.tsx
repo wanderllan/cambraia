@@ -62,6 +62,11 @@ type Props = {
   onRetangulo: (x: number, y: number, largura: number, altura: number) => void;
   onVarinha: (x: number, y: number) => void;
   onTransformar: (camadaId: string, dados: Transformacao) => void;
+  onTransformacaoFinalizada: (
+    camadaId: string,
+    de: Transformacao,
+    para: Transformacao
+  ) => void;
 };
 
 const ALCAS: Alca[] = ["nw", "ne", "se", "sw", "n", "s", "e", "w"];
@@ -91,6 +96,7 @@ type Arraste =
       inicio: Ponto;
       camadaInicial: { x: number; y: number; escalaX: number; escalaY: number };
       tamanho: { largura: number; altura: number };
+      inicial: Transformacao;
     }
   | {
       tipo: "redimensionar";
@@ -98,12 +104,14 @@ type Arraste =
       geometriaInicial: GeometriaCamada;
       fonteW: number;
       fonteH: number;
+      inicial: Transformacao;
     }
   | {
       tipo: "rotacionar";
       centro: Ponto;
       anguloInicial: number;
       inicioPonteiro: number;
+      inicial: Transformacao;
     };
 
 type Guias = { verticais: number[]; horizontais: number[] };
@@ -122,6 +130,7 @@ export default function Palco({
   onRetangulo,
   onVarinha,
   onTransformar,
+  onTransformacaoFinalizada,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const areaRef = useRef<HTMLDivElement | null>(null);
@@ -139,6 +148,9 @@ export default function Palco({
   } | null>(null);
   const arrasteRef = useRef<Arraste | null>(null);
   const guiasRef = useRef<Guias>(GUIAS_VAZIAS);
+  // Última transformação aplicada durante o arraste. Lida no "soltar" para
+  // registrar o passo sem depender de o React já ter propagado o estado.
+  const transformacaoAtualRef = useRef<Transformacao | null>(null);
 
   // Geometria da camada selecionada, em unidades da prancha.
   const geometria: GeometriaCamada | null = caixaCamada
@@ -513,12 +525,21 @@ export default function Palco({
       if (sobreAlcaGiro(evento.clientX, evento.clientY)) {
         const centro = centroDaCamada(geometria);
         evento.currentTarget.setPointerCapture(evento.pointerId);
+        const inicialRot: Transformacao = {
+          x: camada.x,
+          y: camada.y,
+          escalaX: camada.escalaX,
+          escalaY: camada.escalaY,
+          angulo: camada.angulo,
+        };
+        transformacaoAtualRef.current = inicialRot;
         arrasteRef.current = {
           tipo: "rotacionar",
           centro,
           anguloInicial: camada.angulo,
           inicioPonteiro:
             (Math.atan2(base.y - centro.y, base.x - centro.x) * 180) / Math.PI,
+          inicial: inicialRot,
         };
         return;
       }
@@ -531,18 +552,35 @@ export default function Palco({
         if (fonteW <= 0 || fonteH <= 0) return;
 
         evento.currentTarget.setPointerCapture(evento.pointerId);
+        const inicialRed: Transformacao = {
+          x: camada.x,
+          y: camada.y,
+          escalaX: camada.escalaX,
+          escalaY: camada.escalaY,
+          angulo: camada.angulo,
+        };
+        transformacaoAtualRef.current = inicialRed;
         arrasteRef.current = {
           tipo: "redimensionar",
           alca,
           geometriaInicial: { ...geometria },
           fonteW,
           fonteH,
+          inicial: inicialRed,
         };
         return;
       }
 
       if (dentroDaCamada(base)) {
         evento.currentTarget.setPointerCapture(evento.pointerId);
+        const inicialMov: Transformacao = {
+          x: camada.x,
+          y: camada.y,
+          escalaX: camada.escalaX,
+          escalaY: camada.escalaY,
+          angulo: camada.angulo,
+        };
+        transformacaoAtualRef.current = inicialMov;
         arrasteRef.current = {
           tipo: "mover",
           inicio: base,
@@ -553,6 +591,7 @@ export default function Palco({
             escalaY: camada.escalaY,
           },
           tamanho: { largura: geometria.largura, altura: geometria.altura },
+          inicial: inicialMov,
         };
       }
       return;
@@ -668,6 +707,14 @@ export default function Palco({
           angulo: camada.angulo,
         });
 
+        transformacaoAtualRef.current = {
+          x,
+          y,
+          escalaX: arraste.camadaInicial.escalaX,
+          escalaY: arraste.camadaInicial.escalaY,
+          angulo: camada.angulo,
+        };
+
         if (semMudanca) desenharRef.current();
         return;
       }
@@ -691,6 +738,14 @@ export default function Palco({
         if (evento.shiftKey) {
           novo = normalizarAngulo(Math.round(novo / 15) * 15);
         }
+
+        transformacaoAtualRef.current = {
+          x: camada.x,
+          y: camada.y,
+          escalaX: camada.escalaX,
+          escalaY: camada.escalaY,
+          angulo: novo,
+        };
 
         onTransformar(camadaAtivaId, {
           x: camada.x,
@@ -720,6 +775,14 @@ export default function Palco({
         escalaY: r.escalaY,
         angulo: arraste.geometriaInicial.angulo,
       });
+
+      transformacaoAtualRef.current = {
+        x: r.x,
+        y: r.y,
+        escalaX: r.escalaX,
+        escalaY: r.escalaY,
+        angulo: arraste.geometriaInicial.angulo,
+      };
       return;
     }
 
@@ -788,9 +851,20 @@ export default function Palco({
   }
 
   function aoSoltar() {
-    if (arrasteRef.current) {
+    const arraste = arrasteRef.current;
+
+    if (arraste) {
       arrasteRef.current = null;
       guiasRef.current = GUIAS_VAZIAS;
+
+      // Registra o passo no histórico AGORA, no fim do arraste.
+      // Registrar a cada movimento encheria a Receita de cartões.
+      const final = transformacaoAtualRef.current;
+      if (camadaAtivaId && final && !mesmaTransformacao(arraste.inicial, final)) {
+        onTransformacaoFinalizada(camadaAtivaId, arraste.inicial, final);
+      }
+      transformacaoAtualRef.current = null;
+
       desenharRef.current();
       return;
     }
@@ -880,4 +954,19 @@ function imaEm(
 
   if (melhorDistancia > limiar) return { deslocamento: 0, guia: null };
   return { deslocamento, guia };
+}
+
+/**
+ * Duas transformações são "a mesma" quando a diferença é menor que meio
+ * pixel / um milésimo de escala / meio grau. Comparar com "===" criaria
+ * cartões de arraste que não saíram do lugar.
+ */
+function mesmaTransformacao(a: Transformacao, b: Transformacao): boolean {
+  return (
+    Math.abs(a.x - b.x) < 0.5 &&
+    Math.abs(a.y - b.y) < 0.5 &&
+    Math.abs(a.escalaX - b.escalaX) < 0.001 &&
+    Math.abs(a.escalaY - b.escalaY) < 0.001 &&
+    Math.abs(a.angulo - b.angulo) < 0.5
+  );
 }

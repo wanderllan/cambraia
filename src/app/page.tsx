@@ -10,7 +10,7 @@ import {
   criarPranchaDeImagem,
   AJUSTES_NEUTROS,
 } from "@/core/prancha";
-import type { Ajustes, Prancha } from "@/core/prancha";
+import type { Ajustes, Camada, Prancha } from "@/core/prancha";
 import {
   adicionarPasso,
   aplicarReceita,
@@ -21,7 +21,11 @@ import {
   tirarUltimoPasso,
 } from "@/core/receita";
 import { descreverPasso } from "@/core/receita";
-import type { PassoReceita, Receita } from "@/core/receita";
+import type {
+  PassoReceita,
+  Receita,
+  TransformacaoReceita,
+} from "@/core/receita";
 import {
   guardarFonte,
   limparFontes,
@@ -43,6 +47,12 @@ import {
   removerMascara,
   temMascara,
 } from "@/engine/mascaras";
+import {
+  limparIniciais,
+  obterInicial,
+  registrarInicial,
+  removerInicial,
+} from "@/engine/estadoInicial";
 import { selecionarPorCor } from "@/engine/varinha";
 import { useSessao } from "@/cloud/useSessao";
 import Palco from "@/canvas/Palco";
@@ -141,10 +151,15 @@ export default function Home() {
   }
 
   // A data é gerada dentro de evento de usuário, nunca na renderização.
-  function novaReceita(nome: string): Receita {
-    return receitaVazia(nome, new Date().toISOString());
+  // A data é gerada dentro de evento de usuário, nunca na renderização.
+  // As dimensões permitem reaplicar a receita em prancha de outro tamanho.
+  function novaReceita(
+    nome: string,
+    largura: number,
+    altura: number
+  ): Receita {
+    return receitaVazia(nome, new Date().toISOString(), { largura, altura });
   }
-
     function desfazer() {
     if (!prancha) return;
 
@@ -155,7 +170,9 @@ export default function Home() {
     }
 
     // Remonta a imagem a partir dos passos que sobraram.
-    const resultado = aplicarReceitaSobreLimpo(prancha, nova);
+    const resultado = aplicarReceitaSobreLimpo(prancha, nova, (id) =>
+      obterInicial(id)
+    );
 
     setReceita(nova);
     setPilhaRefazer((atual) => [...atual, removido]);
@@ -175,7 +192,9 @@ export default function Home() {
     }
 
     const nova = recolocarPasso(receita, passo);
-    const resultado = aplicarReceitaSobreLimpo(prancha, nova);
+    const resultado = aplicarReceitaSobreLimpo(prancha, nova, (id) =>
+      obterInicial(id)
+    );
 
     setReceita(nova);
     setPilhaRefazer((atual) => atual.slice(0, -1));
@@ -189,6 +208,30 @@ export default function Home() {
     if (!prancha) return 0;
     const i = prancha.camadas.findIndex((c) => c.id === id);
     return i < 0 ? 0 : i;
+  }
+
+    // Lê a transformação atual de uma camada no formato que a Receita usa.
+  function transformacaoDe(camada: Camada): TransformacaoReceita {
+    return {
+      x: camada.x,
+      y: camada.y,
+      escalaX: camada.escalaX,
+      escalaY: camada.escalaY,
+      angulo: camada.angulo,
+    };
+  }
+
+  function registrarTransformacao(
+    camadaId: string,
+    de: TransformacaoReceita,
+    para: TransformacaoReceita
+  ) {
+    registrar({
+      tipo: "transformacao",
+      camada: indiceDaCamada(camadaId),
+      de: { ...de },
+      para: { ...para },
+    });
   }
 
   /** Recalcula a nitidez de todas as camadas que pedem (worker é assíncrono). */
@@ -223,6 +266,7 @@ export default function Home() {
     }
 
     limparFontes();
+    limparIniciais();
     limparNitidezes();
     limparMascaras();
 
@@ -233,6 +277,7 @@ export default function Home() {
     );
     const base = nova.camadas[0];
     guardarFonte(base.id, resultado.bitmap);
+    registrarInicial(base.id, transformacaoDe(base));
 
     setSelecionadaId(base.id);
     setFerramenta("navegar");
@@ -269,7 +314,7 @@ export default function Home() {
     }
 
     setPrancha(nova);
-    setReceita(novaReceita(resultado.nome));
+    setReceita(novaReceita(nova.nome, nova.largura, nova.altura));
     setPilhaRefazer([]);
     setAba("editar");
     setVersao((v) => v + 1);
@@ -348,6 +393,7 @@ export default function Home() {
     removerFonte(id);
     removerMascara(id);
     esquecerNitidez(id);
+    removerInicial(id);
 
     const restantes = prancha.camadas.filter((c) => c.id !== id);
     setPrancha({ ...prancha, camadas: restantes });
@@ -606,24 +652,34 @@ export default function Home() {
     const largura = fonte.width * escala;
     const altura = fonte.height * escala;
 
-    transformarCamada(camadaSelecionada.id, {
+    const de = transformacaoDe(camadaSelecionada);
+    const para: TransformacaoReceita = {
       x: (prancha.largura - largura) / 2,
       y: (prancha.altura - altura) / 2,
       escalaX: escala,
       escalaY: escala,
       angulo: camadaSelecionada.angulo,
-    });
+    };
+
+    transformarCamada(camadaSelecionada.id, para);
+    registrarTransformacao(camadaSelecionada.id, de, para);
     setVersao((v) => v + 1);
     setAviso("Camada reencaixada no centro da prancha.");
   }
 
   function alterarAngulo(valor: number) {
     if (!prancha || !camadaSelecionada) return;
+
+    const novo = normalizarAngulo(valor);
+    if (novo === camadaSelecionada.angulo) return;
+
+    const de = transformacaoDe(camadaSelecionada);
+    const para = { ...de, angulo: novo };
+
     setPrancha(
-      atualizarCamada(prancha, camadaSelecionada.id, {
-        angulo: normalizarAngulo(valor),
-      })
+      atualizarCamada(prancha, camadaSelecionada.id, { angulo: novo })
     );
+    registrarTransformacao(camadaSelecionada.id, de, para);
   }
 
   async function importarReceita(texto: string) {
@@ -854,7 +910,7 @@ export default function Home() {
       )}
 
       <div className="flex min-h-0 flex-1">
-        <Palco
+                <Palco
           prancha={prancha}
           versao={versao}
           ferramenta={ferramenta}
@@ -867,6 +923,7 @@ export default function Home() {
           onRetangulo={aplicarRetangulo}
           onVarinha={aplicarVarinha}
           onTransformar={transformarCamada}
+          onTransformacaoFinalizada={registrarTransformacao}
         />
 
         <aside className="flex w-80 shrink-0 flex-col overflow-hidden border-l border-white/10">
@@ -917,7 +974,11 @@ export default function Home() {
                   prancha={prancha}
                   receita={receita}
                   onImportar={importarReceita}
-                  onLimpar={() => setReceita(novaReceita(prancha.nome))}
+                  onLimpar={() =>
+                    setReceita(
+                      novaReceita(prancha.nome, prancha.largura, prancha.altura)
+                    )
+                  }
                 />
               ) : (
                 <p className="p-3 text-xs text-neutral-500">
