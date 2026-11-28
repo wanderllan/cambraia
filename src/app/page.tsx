@@ -40,7 +40,6 @@ import {
   limparMascaras,
   pintarMascara,
   pintarPoligonoNaMascara,
-  pintarRetanguloNaMascara,
   removerMascara,
   temMascara,
 } from "@/engine/mascaras";
@@ -48,6 +47,11 @@ import { selecionarPorCor } from "@/engine/varinha";
 import { useSessao } from "@/cloud/useSessao";
 import Palco from "@/canvas/Palco";
 import type { CaixaCamada, Ferramenta, Transformacao } from "@/canvas/Palco";
+import {
+  caixaEnvolvente,
+  pranchaParaLocal,
+  normalizarAngulo,
+} from "@/canvas/geometria";
 import PainelCamadas from "@/ui/PainelCamadas";
 import PainelAjustes from "@/ui/PainelAjustes";
 import PainelReceita from "@/ui/PainelReceita";
@@ -443,13 +447,33 @@ export default function Home() {
 
   // Converte um ponto da prancha para dentro da imagem da camada.
   // A máscara é do tamanho da imagem original, não da prancha.
+    // Converte um ponto da prancha em pixel da imagem da camada,
+  // respeitando escala E rotação. Sem a rotação aqui, o pincel, o laço,
+  // o retângulo e a varinha cairiam no lugar errado em camada girada.
   function paraCamada(
-    camada: { x: number; y: number; escalaX: number; escalaY: number },
+    camada: {
+      x: number;
+      y: number;
+      escalaX: number;
+      escalaY: number;
+      angulo: number;
+    },
+    fonte: { width: number; height: number },
     ponto: { x: number; y: number }
   ) {
+    const geometria = {
+      x: camada.x,
+      y: camada.y,
+      largura: fonte.width * camada.escalaX,
+      altura: fonte.height * camada.escalaY,
+      angulo: camada.angulo,
+    };
+
+    const local = pranchaParaLocal(ponto, geometria);
+
     return {
-      x: (ponto.x - camada.x) / camada.escalaX,
-      y: (ponto.y - camada.y) / camada.escalaY,
+      x: local.x / camada.escalaX,
+      y: local.y / camada.escalaY,
     };
   }
 
@@ -458,7 +482,7 @@ export default function Home() {
     const fonte = obterFonte(camadaSelecionada.id);
     if (!fonte) return;
 
-    const locais = pontos.map((p) => paraCamada(camadaSelecionada, p));
+        const locais = pontos.map((p) => paraCamada(camadaSelecionada, fonte, p));
     pintarPoligonoNaMascara(
       camadaSelecionada.id,
       fonte.width,
@@ -468,7 +492,7 @@ export default function Home() {
     setVersao((v) => v + 1);
   }
 
-  function aplicarRetangulo(
+    function aplicarRetangulo(
     x: number,
     y: number,
     largura: number,
@@ -478,16 +502,21 @@ export default function Home() {
     const fonte = obterFonte(camadaSelecionada.id);
     if (!fonte) return;
 
-    const canto = paraCamada(camadaSelecionada, { x, y });
+    // O retângulo desenhado na tela é reto em relação à PRANCHA. Numa camada
+    // girada ele vira um quadrilátero no espaço interno dela — por isso os
+    // quatro cantos são convertidos um a um e pintados como polígono.
+    const cantos = [
+      { x, y },
+      { x: x + largura, y },
+      { x: x + largura, y: y + altura },
+      { x, y: y + altura },
+    ].map((p) => paraCamada(camadaSelecionada, fonte, p));
 
-    pintarRetanguloNaMascara(
+    pintarPoligonoNaMascara(
       camadaSelecionada.id,
       fonte.width,
       fonte.height,
-      canto.x,
-      canto.y,
-      largura / camadaSelecionada.escalaX,
-      altura / camadaSelecionada.escalaY
+      cantos
     );
     setVersao((v) => v + 1);
   }
@@ -498,7 +527,7 @@ export default function Home() {
     const fonte = obterFonte(camadaSelecionada.id);
     if (!fonte) return;
 
-    const dentro = paraCamada(camadaSelecionada, { x, y });
+    const dentro = paraCamada(camadaSelecionada, fonte, { x, y });
     const px = Math.round(dentro.x);
     const py = Math.round(dentro.y);
 
@@ -534,18 +563,19 @@ export default function Home() {
     setVersao((v) => v + 1);
   }
 
-  function transformarCamada(camadaId: string, dados: Transformacao) {
+    function transformarCamada(camadaId: string, dados: Transformacao) {
     if (!prancha) return;
 
-    // Ignora chamadas com valores idênticos: o arraste dispara muitos eventos
-    // por segundo e cada um provocaria um redesenho completo sem necessidade.
+    // Ignora chamadas sem mudança real: o arraste dispara dezenas de eventos
+    // por segundo e cada um provocaria uma recomposição completa da prancha.
     const atual = prancha.camadas.find((c) => c.id === camadaId);
     if (
       atual &&
       atual.x === dados.x &&
       atual.y === dados.y &&
       atual.escalaX === dados.escalaX &&
-      atual.escalaY === dados.escalaY
+      atual.escalaY === dados.escalaY &&
+      atual.angulo === dados.angulo
     ) {
       return;
     }
@@ -559,11 +589,18 @@ export default function Home() {
     const fonte = obterFonte(camadaSelecionada.id);
     if (!fonte || fonte.width === 0 || fonte.height === 0) return;
 
-    // Escala que faz a camada caber inteira dentro da prancha, sem ampliar.
+    // A camada girada ocupa mais espaço que a caixa reta. Encaixar pela
+    // caixa reta deixaria os cantos transbordando a prancha.
+    const envolvente = caixaEnvolvente(
+      fonte.width,
+      fonte.height,
+      camadaSelecionada.angulo
+    );
+
     const escala = Math.min(
       1,
-      prancha.largura / fonte.width,
-      prancha.altura / fonte.height
+      prancha.largura / envolvente.largura,
+      prancha.altura / envolvente.altura
     );
 
     const largura = fonte.width * escala;
@@ -574,9 +611,19 @@ export default function Home() {
       y: (prancha.altura - altura) / 2,
       escalaX: escala,
       escalaY: escala,
+      angulo: camadaSelecionada.angulo,
     });
     setVersao((v) => v + 1);
     setAviso("Camada reencaixada no centro da prancha.");
+  }
+
+  function alterarAngulo(valor: number) {
+    if (!prancha || !camadaSelecionada) return;
+    setPrancha(
+      atualizarCamada(prancha, camadaSelecionada.id, {
+        angulo: normalizarAngulo(valor),
+      })
+    );
   }
 
   async function importarReceita(texto: string) {
@@ -642,6 +689,7 @@ export default function Home() {
       y: camadaSelecionada.y,
       largura: fonte.width * camadaSelecionada.escalaX,
       altura: fonte.height * camadaSelecionada.escalaY,
+      angulo: camadaSelecionada.angulo,
     };
   })();
   
@@ -742,13 +790,15 @@ export default function Home() {
       </header>
 
       {prancha && (
-                <BarraFerramentas
+        <BarraFerramentas
           ferramenta={ferramenta}
           onFerramenta={setFerramenta}
           raioPincel={raioPincel}
           onRaio={setRaioPincel}
           tolerancia={tolerancia}
           onTolerancia={setTolerancia}
+          angulo={camadaSelecionada ? camadaSelecionada.angulo : 0}
+          onAngulo={alterarAngulo}
           onLimparMascara={limparMascaraDaCamada}
           onInverterMascara={inverterMascaraDaCamada}
           onEncaixar={encaixarNaPrancha}

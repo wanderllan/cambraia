@@ -5,6 +5,17 @@ import { useEffect, useRef } from "react";
 import type { PointerEvent as EventoPonteiro } from "react";
 import type { Prancha } from "@/core/prancha";
 import { renderizarPrancha } from "@/engine/renderizar";
+import {
+  centroDaCamada,
+  localParaPrancha,
+  normalizarAngulo,
+  pontoDaAlca,
+  pranchaParaLocal,
+  redimensionar,
+} from "@/canvas/geometria";
+import type { Alca, GeometriaCamada, Ponto } from "@/canvas/geometria";
+
+export type { Ponto, Alca };
 
 export type Ferramenta =
   | "navegar"
@@ -15,18 +26,12 @@ export type Ferramenta =
   | "retangulo"
   | "varinha";
 
-export type Ponto = { x: number; y: number };
-
-// Oito alças: quatro cantos e quatro meios de lado.
-// Os cantos vêm primeiro porque são testados antes no clique — em camadas
-// pequenas as alças se sobrepõem e o canto deve ganhar a disputa.
-export type Alca = "nw" | "ne" | "se" | "sw" | "n" | "s" | "e" | "w";
-
 export interface Transformacao {
   x: number;
   y: number;
   escalaX: number;
   escalaY: number;
+  angulo: number;
 }
 
 export interface CaixaCamada {
@@ -34,6 +39,7 @@ export interface CaixaCamada {
   y: number;
   largura: number;
   altura: number;
+  angulo?: number; // ausente nas caixas de referência do ímã
 }
 
 type Props = {
@@ -60,12 +66,12 @@ type Props = {
 
 const ALCAS: Alca[] = ["nw", "ne", "se", "sw", "n", "s", "e", "w"];
 
-// Tamanho e área de acerto das alças em pixels de TELA. Constantes,
-// independentes do zoom: alça que encolhe junto com a imagem é inacertável.
+// Medidas em pixels de TELA: alça que encolhe junto com a imagem é inacertável.
 const TAMANHO_ALCA = 8;
 const RAIO_ACERTO = 12;
+const RAIO_ALCA_GIRO = 6;
+const DISTANCIA_ALCA_GIRO = 28;
 
-// Distância, em pixels de tela, em que o ímã começa a puxar.
 const LIMIAR_IMA_TELA = 6;
 
 const CURSOR_ALCA: Record<Alca, string> = {
@@ -89,9 +95,15 @@ type Arraste =
   | {
       tipo: "redimensionar";
       alca: Alca;
-      caixaInicial: CaixaCamada;
+      geometriaInicial: GeometriaCamada;
       fonteW: number;
       fonteH: number;
+    }
+  | {
+      tipo: "rotacionar";
+      centro: Ponto;
+      anguloInicial: number;
+      inicioPonteiro: number;
     };
 
 type Guias = { verticais: number[]; horizontais: number[] };
@@ -126,11 +138,18 @@ export default function Palco({
     y1: number;
   } | null>(null);
   const arrasteRef = useRef<Arraste | null>(null);
-
-  // Guias ativas do ímã, em coordenadas da prancha.
-  // Ficam em ref e não em estado porque são lidas dentro do laço de desenho,
-  // sem precisar provocar um render extra a cada movimento do mouse.
   const guiasRef = useRef<Guias>(GUIAS_VAZIAS);
+
+  // Geometria da camada selecionada, em unidades da prancha.
+  const geometria: GeometriaCamada | null = caixaCamada
+    ? {
+        x: caixaCamada.x,
+        y: caixaCamada.y,
+        largura: caixaCamada.largura,
+        altura: caixaCamada.altura,
+        angulo: caixaCamada.angulo ?? 0,
+      }
+    : null;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -195,7 +214,7 @@ export default function Palco({
       ctx.lineWidth = 1;
       ctx.strokeRect(x + 0.5, y + 0.5, largura - 1, altura - 1);
 
-      // --- Guias do ímã, atrás do contorno da camada ---
+      // --- Guias do ímã ---
       const guias = guiasRef.current;
       if (guias.verticais.length > 0 || guias.horizontais.length > 0) {
         ctx.save();
@@ -224,26 +243,42 @@ export default function Palco({
         ctx.restore();
       }
 
-      // --- Contorno e alças da camada (ferramenta Mover) ---
-      if (ferramenta === "mover" && caixaCamada) {
-        const a = paraTela({ x: caixaCamada.x, y: caixaCamada.y });
-        const b = paraTela({
-          x: caixaCamada.x + caixaCamada.largura,
-          y: caixaCamada.y + caixaCamada.altura,
-        });
+      // --- Contorno, alças e alça de girar ---
+      if (ferramenta === "mover" && geometria) {
+        const cantosLocal: Ponto[] = [
+          { x: 0, y: 0 },
+          { x: geometria.largura, y: 0 },
+          { x: geometria.largura, y: geometria.altura },
+          { x: 0, y: geometria.altura },
+        ];
+        const cantosTela = cantosLocal.map((p) =>
+          paraTela(localParaPrancha(p, geometria))
+        );
 
         ctx.save();
         ctx.strokeStyle = "#c98a5e";
         ctx.lineWidth = 1.5;
         ctx.setLineDash([5, 3]);
-        ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
+        ctx.beginPath();
+        ctx.moveTo(cantosTela[0].x, cantosTela[0].y);
+        for (let i = 1; i < cantosTela.length; i++) {
+          ctx.lineTo(cantosTela[i].x, cantosTela[i].y);
+        }
+        ctx.closePath();
+        ctx.stroke();
         ctx.setLineDash([]);
 
+        // Alças quadradas, seguindo a rotação.
         ctx.fillStyle = "#c98a5e";
         ctx.strokeStyle = "#141417";
         ctx.lineWidth = 1.5;
         for (const alca of ALCAS) {
-          const p = alcaTela(alca, a, b);
+          const p = paraTela(
+            localParaPrancha(
+              pontoDaAlca(alca, geometria.largura, geometria.altura),
+              geometria
+            )
+          );
           ctx.beginPath();
           ctx.rect(
             p.x - TAMANHO_ALCA / 2,
@@ -254,6 +289,31 @@ export default function Palco({
           ctx.fill();
           ctx.stroke();
         }
+
+        // Haste e bolinha de girar, acima da borda superior já girada.
+        const topoMeio = paraTela(
+          localParaPrancha(
+            pontoDaAlca("n", geometria.largura, geometria.altura),
+            geometria
+          )
+        );
+        const alcaGiro = paraTela(posicaoAlcaGiro(geometria));
+
+        ctx.strokeStyle = "#c98a5e";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(topoMeio.x, topoMeio.y);
+        ctx.lineTo(alcaGiro.x, alcaGiro.y);
+        ctx.stroke();
+
+        ctx.fillStyle = "#141417";
+        ctx.strokeStyle = "#c98a5e";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(alcaGiro.x, alcaGiro.y, RAIO_ALCA_GIRO, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
         ctx.restore();
       }
 
@@ -313,9 +373,9 @@ export default function Palco({
       observador.disconnect();
       cancelAnimationFrame(pedido);
     };
-    // caixasReferencia NÃO entra aqui de propósito: o array é recriado a cada
-    // render e provocaria um laço de redesenho. Ele só é lido nos manipuladores
-    // de ponteiro, que já enxergam o valor atual.
+    // "geometria" é derivada de caixaCamada, que já está na lista.
+    // Incluí-la provocaria laço: o objeto é recriado a cada render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prancha, versao, ferramenta, caixaCamada]);
 
   useEffect(() => {
@@ -346,47 +406,62 @@ export default function Palco({
     };
   }
 
+  /** Coordenada de tela a partir da posição da alça de girar, na prancha. */
+  function posicaoAlcaGiro(g: GeometriaCamada): Ponto {
+    const centro = centroDaCamada(g);
+    const topoMeio = localParaPrancha(
+      pontoDaAlca("n", g.largura, g.altura),
+      g
+    );
+
+    const dx = topoMeio.x - centro.x;
+    const dy = topoMeio.y - centro.y;
+    const comprimento = Math.hypot(dx, dy) || 1;
+
+    const escalaTela = ajusteRef.current.escala || 1;
+    const deslocamento = DISTANCIA_ALCA_GIRO / escalaTela;
+
+    return {
+      x: topoMeio.x + (dx / comprimento) * deslocamento,
+      y: topoMeio.y + (dy / comprimento) * deslocamento,
+    };
+  }
+
+  /** Converte para pixel da fonte, respeitando escala E rotação. */
   function paraCamada(clientX: number, clientY: number) {
     const base = telaParaPrancha(clientX, clientY);
-    if (!base || !prancha || !camadaAtivaId) return null;
+    if (!base || !prancha || !camadaAtivaId || !geometria) return null;
 
     const camada = prancha.camadas.find((c) => c.id === camadaAtivaId);
     if (!camada || camada.escalaX <= 0 || camada.escalaY <= 0) return null;
 
+    const local = pranchaParaLocal(base, geometria);
     const escalaTela = ajusteRef.current.escala;
 
     return {
-      x: (base.x - camada.x) / camada.escalaX,
-      y: (base.y - camada.y) / camada.escalaY,
+      x: local.x / camada.escalaX,
+      y: local.y / camada.escalaY,
       raio:
         raioPincel / (escalaTela * ((camada.escalaX + camada.escalaY) / 2)),
     };
   }
 
-  /**
-   * Qual alça está sob o ponteiro, se alguma.
-   * As alças são desenhadas em coordenada da ÁREA do palco, mas o mouse chega
-   * em coordenada da JANELA. Sem subtrair a posição da área, o teste compara
-   * sistemas diferentes e nunca acerta.
-   */
+  /** Qual alça está sob o ponteiro. Trabalha em coordenada da ÁREA. */
   function alcaSob(clientX: number, clientY: number): Alca | null {
-    if (!caixaCamada) return null;
-
     const area = areaRef.current;
-    if (!area) return null;
+    if (!area || !geometria) return null;
 
     const r = area.getBoundingClientRect();
     const localX = clientX - r.left;
     const localY = clientY - r.top;
 
-    const a = paraTela({ x: caixaCamada.x, y: caixaCamada.y });
-    const b = paraTela({
-      x: caixaCamada.x + caixaCamada.largura,
-      y: caixaCamada.y + caixaCamada.altura,
-    });
-
     for (const alca of ALCAS) {
-      const p = alcaTela(alca, a, b);
+      const p = paraTela(
+        localParaPrancha(
+          pontoDaAlca(alca, geometria.largura, geometria.altura),
+          geometria
+        )
+      );
       if (
         Math.abs(localX - p.x) <= RAIO_ACERTO &&
         Math.abs(localY - p.y) <= RAIO_ACERTO
@@ -397,13 +472,27 @@ export default function Palco({
     return null;
   }
 
-  function dentroDaCaixa(ponto: Ponto): boolean {
-    if (!caixaCamada) return false;
+  function sobreAlcaGiro(clientX: number, clientY: number): boolean {
+    const area = areaRef.current;
+    if (!area || !geometria) return false;
+
+    const r = area.getBoundingClientRect();
+    const p = paraTela(posicaoAlcaGiro(geometria));
+
     return (
-      ponto.x >= caixaCamada.x &&
-      ponto.x <= caixaCamada.x + caixaCamada.largura &&
-      ponto.y >= caixaCamada.y &&
-      ponto.y <= caixaCamada.y + caixaCamada.altura
+      Math.hypot(clientX - r.left - p.x, clientY - r.top - p.y) <=
+      RAIO_ACERTO
+    );
+  }
+
+  function dentroDaCamada(ponto: Ponto): boolean {
+    if (!geometria) return false;
+    const local = pranchaParaLocal(ponto, geometria);
+    return (
+      local.x >= 0 &&
+      local.x <= geometria.largura &&
+      local.y >= 0 &&
+      local.y <= geometria.altura
     );
   }
 
@@ -413,35 +502,46 @@ export default function Palco({
     const base = telaParaPrancha(evento.clientX, evento.clientY);
     if (!base) return;
 
-    // --- Ferramenta Mover: alças primeiro, corpo depois ---
     if (ferramenta === "mover") {
-      if (!camadaAtivaId || !caixaCamada) return;
+      if (!camadaAtivaId || !geometria) return;
+
+      const camada = prancha.camadas.find((c) => c.id === camadaAtivaId);
+      if (!camada) return;
+
+      // Alça de girar tem prioridade: fica fora da caixa e não colide
+      // com nenhuma das oito alças comuns.
+      if (sobreAlcaGiro(evento.clientX, evento.clientY)) {
+        const centro = centroDaCamada(geometria);
+        evento.currentTarget.setPointerCapture(evento.pointerId);
+        arrasteRef.current = {
+          tipo: "rotacionar",
+          centro,
+          anguloInicial: camada.angulo,
+          inicioPonteiro:
+            (Math.atan2(base.y - centro.y, base.x - centro.x) * 180) / Math.PI,
+        };
+        return;
+      }
 
       const alca = alcaSob(evento.clientX, evento.clientY);
 
       if (alca) {
-        const camada = prancha.camadas.find((c) => c.id === camadaAtivaId);
-        if (!camada) return;
-
-        const fonteW = caixaCamada.largura / camada.escalaX;
-        const fonteH = caixaCamada.altura / camada.escalaY;
+        const fonteW = geometria.largura / camada.escalaX;
+        const fonteH = geometria.altura / camada.escalaY;
         if (fonteW <= 0 || fonteH <= 0) return;
 
         evento.currentTarget.setPointerCapture(evento.pointerId);
         arrasteRef.current = {
           tipo: "redimensionar",
           alca,
-          caixaInicial: { ...caixaCamada },
+          geometriaInicial: { ...geometria },
           fonteW,
           fonteH,
         };
         return;
       }
 
-      if (dentroDaCaixa(base)) {
-        const camada = prancha.camadas.find((c) => c.id === camadaAtivaId);
-        if (!camada) return;
-
+      if (dentroDaCamada(base)) {
         evento.currentTarget.setPointerCapture(evento.pointerId);
         arrasteRef.current = {
           tipo: "mover",
@@ -452,10 +552,7 @@ export default function Palco({
             escalaX: camada.escalaX,
             escalaY: camada.escalaY,
           },
-          tamanho: {
-            largura: caixaCamada.largura,
-            altura: caixaCamada.altura,
-          },
+          tamanho: { largura: geometria.largura, altura: geometria.altura },
         };
       }
       return;
@@ -499,18 +596,19 @@ export default function Palco({
     const area = areaRef.current;
     if (!area) return;
 
-    // --- Arraste de transformação em andamento ---
     const arraste = arrasteRef.current;
     if (arraste && prancha && camadaAtivaId) {
       const base = telaParaPrancha(evento.clientX, evento.clientY);
       if (!base) return;
+
+      const camada = prancha.camadas.find((c) => c.id === camadaAtivaId);
+      if (!camada) return;
 
       if (arraste.tipo === "mover") {
         area.style.cursor = "grabbing";
 
         const brutoX = arraste.camadaInicial.x + (base.x - arraste.inicio.x);
         const brutoY = arraste.camadaInicial.y + (base.y - arraste.inicio.y);
-
         const { largura, altura } = arraste.tamanho;
 
         let x = brutoX;
@@ -518,8 +616,6 @@ export default function Palco({
         let guiaX: number | null = null;
         let guiaY: number | null = null;
 
-        // Alt durante o arraste desliga o ímã: caminho de escape para
-        // quando o usuário quer encostar a camada de propósito fora da guia.
         if (!evento.altKey) {
           const escalaTela = ajusteRef.current.escala || 1;
           const limiar = LIMIAR_IMA_TELA / escalaTela;
@@ -528,8 +624,16 @@ export default function Palco({
           const alvosY = [0, prancha.altura / 2, prancha.altura];
 
           for (const caixa of caixasReferencia) {
-            alvosX.push(caixa.x, caixa.x + caixa.largura / 2, caixa.x + caixa.largura);
-            alvosY.push(caixa.y, caixa.y + caixa.altura / 2, caixa.y + caixa.altura);
+            alvosX.push(
+              caixa.x,
+              caixa.x + caixa.largura / 2,
+              caixa.x + caixa.largura
+            );
+            alvosY.push(
+              caixa.y,
+              caixa.y + caixa.altura / 2,
+              caixa.y + caixa.altura
+            );
           }
 
           const resultadoX = imaEm(
@@ -554,29 +658,55 @@ export default function Palco({
           horizontais: guiaY === null ? [] : [guiaY],
         };
 
-        const camadaAtual = prancha.camadas.find((c) => c.id === camadaAtivaId);
-        const semMudanca =
-          camadaAtual !== undefined && camadaAtual.x === x && camadaAtual.y === y;
+        const semMudanca = camada.x === x && camada.y === y;
 
         onTransformar(camadaAtivaId, {
           x,
           y,
           escalaX: arraste.camadaInicial.escalaX,
           escalaY: arraste.camadaInicial.escalaY,
+          angulo: camada.angulo,
         });
 
-        // Se o ímã travou a camada exatamente onde ela já estava, nenhum
-        // estado mudou e o React não redesenha. Forçamos o desenho aqui para
-        // a guia aparecer mesmo assim.
         if (semMudanca) desenharRef.current();
+        return;
+      }
+
+      if (arraste.tipo === "rotacionar") {
+        area.style.cursor = "grabbing";
+
+        const atual =
+          (Math.atan2(
+            base.y - arraste.centro.y,
+            base.x - arraste.centro.x
+          ) *
+            180) /
+          Math.PI;
+
+        let novo = normalizarAngulo(
+          arraste.anguloInicial + (atual - arraste.inicioPonteiro)
+        );
+
+        // Shift trava em múltiplos de 15°: 0, 15, 30, 45…
+        if (evento.shiftKey) {
+          novo = normalizarAngulo(Math.round(novo / 15) * 15);
+        }
+
+        onTransformar(camadaAtivaId, {
+          x: camada.x,
+          y: camada.y,
+          escalaX: camada.escalaX,
+          escalaY: camada.escalaY,
+          angulo: novo,
+        });
         return;
       }
 
       area.style.cursor = CURSOR_ALCA[arraste.alca];
 
-      const r = calcularRedimensionamento(
+      const r = redimensionar(
         arraste.alca,
-        arraste.caixaInicial,
+        arraste.geometriaInicial,
         base,
         evento.shiftKey,
         arraste.fonteW,
@@ -588,21 +718,25 @@ export default function Palco({
         y: r.y,
         escalaX: r.escalaX,
         escalaY: r.escalaY,
+        angulo: arraste.geometriaInicial.angulo,
       });
       return;
     }
 
-    // --- Cursor conforme a zona sob o ponteiro (nenhum arraste ativo) ---
+    // --- Cursor conforme a zona sob o ponteiro ---
     if (ferramenta === "mover") {
-      const alca = alcaSob(evento.clientX, evento.clientY);
-      if (alca) {
-        area.style.cursor = CURSOR_ALCA[alca];
+      if (sobreAlcaGiro(evento.clientX, evento.clientY)) {
+        area.style.cursor = "grab";
       } else {
-        const base = telaParaPrancha(evento.clientX, evento.clientY);
-        area.style.cursor = base && dentroDaCaixa(base) ? "move" : "default";
+        const alca = alcaSob(evento.clientX, evento.clientY);
+        if (alca) {
+          area.style.cursor = CURSOR_ALCA[alca];
+        } else {
+          const base = telaParaPrancha(evento.clientX, evento.clientY);
+          area.style.cursor = base && dentroDaCamada(base) ? "move" : "default";
+        }
       }
     } else {
-      // Limpa o cursor que "mover" deixou gravado no estilo inline.
       area.style.cursor = "";
     }
 
@@ -656,8 +790,6 @@ export default function Palco({
   function aoSoltar() {
     if (arrasteRef.current) {
       arrasteRef.current = null;
-      // Limpa as guias e força o desenho: como a prancha não mudou,
-      // nenhum render aconteceria e as linhas ficariam na tela.
       guiasRef.current = GUIAS_VAZIAS;
       desenharRef.current();
       return;
@@ -714,7 +846,7 @@ export default function Palco({
       {!prancha && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <p className="text-sm text-neutral-500">
-            Nenhuma prancha aberta. Use &quot;Abrir imagem&quot;.
+            Nenhuma prancha aberta. Use “Abrir imagem”.
           </p>
         </div>
       )}
@@ -723,40 +855,9 @@ export default function Palco({
 }
 
 // ---------------------------------------------------------------------------
-// Ajudantes de alça, ímã e redimensionamento
+// Ímã de alinhamento
 // ---------------------------------------------------------------------------
 
-/** Posição da alça na tela, dadas as duas pontas da caixa. */
-function alcaTela(alca: Alca, a: Ponto, b: Ponto): Ponto {
-  const meioX = (a.x + b.x) / 2;
-  const meioY = (a.y + b.y) / 2;
-
-  switch (alca) {
-    case "nw":
-      return { x: a.x, y: a.y };
-    case "n":
-      return { x: meioX, y: a.y };
-    case "ne":
-      return { x: b.x, y: a.y };
-    case "e":
-      return { x: b.x, y: meioY };
-    case "se":
-      return { x: b.x, y: b.y };
-    case "s":
-      return { x: meioX, y: b.y };
-    case "sw":
-      return { x: a.x, y: b.y };
-    case "w":
-      return { x: a.x, y: meioY };
-  }
-}
-
-/**
- * Ímã de um eixo.
- * Recebe os pontos que a camada oferece (esquerda, centro, direita) e as
- * linhas de referência. Devolve o deslocamento necessário para encostar e
- * qual guia usar — ou zero quando nada está perto o bastante.
- */
 function imaEm(
   valores: number[],
   alvos: number[],
@@ -779,87 +880,4 @@ function imaEm(
 
   if (melhorDistancia > limiar) return { deslocamento: 0, guia: null };
   return { deslocamento, guia };
-}
-
-/**
- * Calcula a nova caixa ao arrastar uma das oito alças.
- * As bordas opostas às alças ficam paradas (âncora).
- * Nas alças de lado, só um eixo se move; o outro permanece.
- * Com "proporcional", a escala é calculada pelo eixo que mudou e o outro
- * eixo acompanha, mantendo a forma da imagem.
- */
-function calcularRedimensionamento(
-  alca: Alca,
-  inicial: CaixaCamada,
-  ponteiro: Ponto,
-  proporcional: boolean,
-  fonteW: number,
-  fonteH: number
-): CaixaCamada & { escalaX: number; escalaY: number } {
-  const moveEsquerda = alca === "nw" || alca === "w" || alca === "sw";
-  const moveDireita = alca === "ne" || alca === "e" || alca === "se";
-  const moveTopo = alca === "nw" || alca === "n" || alca === "ne";
-  const moveBaixo = alca === "sw" || alca === "s" || alca === "se";
-
-  let esquerda = inicial.x;
-  let topo = inicial.y;
-  let direita = inicial.x + inicial.largura;
-  let baixo = inicial.y + inicial.altura;
-
-  if (moveEsquerda) esquerda = ponteiro.x;
-  if (moveDireita) direita = ponteiro.x;
-  if (moveTopo) topo = ponteiro.y;
-  if (moveBaixo) baixo = ponteiro.y;
-
-  // Mínimo de 4 px: evita escala zero ou negativa, que apagaria a camada.
-  let largura = Math.max(4, direita - esquerda);
-  let altura = Math.max(4, baixo - topo);
-
-  if (proporcional && fonteW > 0 && fonteH > 0) {
-    const escalaXBruta = largura / fonteW;
-    const escalaYBruta = altura / fonteH;
-
-    let escala: number;
-    if (moveEsquerda || moveDireita) {
-      // Canto (dois eixos) → o eixo que mais variou manda.
-      // Lado horizontal (um eixo) → o próprio eixo horizontal manda.
-      escala =
-        moveTopo || moveBaixo
-          ? Math.abs(escalaXBruta - 1) >= Math.abs(escalaYBruta - 1)
-            ? escalaXBruta
-            : escalaYBruta
-          : escalaXBruta;
-    } else {
-      escala = escalaYBruta;
-    }
-
-    largura = Math.max(4, fonteW * escala);
-    altura = Math.max(4, fonteH * escala);
-
-    // Reancora mantendo parada a borda oposta à alça arrastada.
-    if (moveEsquerda) esquerda = direita - largura;
-    else if (moveDireita) direita = esquerda + largura;
-    else {
-      const centro = (esquerda + direita) / 2;
-      esquerda = centro - largura / 2;
-      direita = centro + largura / 2;
-    }
-
-    if (moveTopo) topo = baixo - altura;
-    else if (moveBaixo) baixo = topo + altura;
-    else {
-      const centro = (topo + baixo) / 2;
-      topo = centro - altura / 2;
-      baixo = centro + altura / 2;
-    }
-  }
-
-  return {
-    x: esquerda,
-    y: topo,
-    largura,
-    altura,
-    escalaX: fonteW > 0 ? largura / fonteW : 1,
-    escalaY: fonteH > 0 ? altura / fonteH : 1,
-  };
 }

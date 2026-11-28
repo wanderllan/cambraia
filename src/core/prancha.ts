@@ -22,12 +22,14 @@ export interface Camada {
   visivel: boolean;
   opacidade: number;
   ajustes: Ajustes;
+  // x e y são o canto superior esquerdo da caixa SEM rotação.
+  // A rotação acontece em torno do centro dessa caixa.
+  // Manter essa semântica é o que faz angulo = 0 se comportar como antes.
   x: number;
   y: number;
-  // Duas escalas em vez de uma: sem isso não existe redimensionar,
-  // só crescer e encolher proporcionalmente.
   escalaX: number;
   escalaY: number;
+  angulo: number; // graus, 0 a 359, sentido horário na tela
 }
 
 export interface Prancha {
@@ -49,6 +51,7 @@ export function criarCamada(nome: string): Camada {
     y: 0,
     escalaX: 1,
     escalaY: 1,
+    angulo: 0,
   };
 }
 

@@ -1,6 +1,7 @@
 // src/engine/renderizar.ts
 // Compõe a prancha: cada camada visível, na ordem, com opacidade,
-// ajustes de cor, versão nítida e máscara. Nada altera os pixels originais.
+// ajustes de cor, versão nítida, máscara e rotação.
+// Nada altera os pixels originais.
 
 import type { Ajustes, Prancha } from "@/core/prancha";
 import { obterFonte } from "@/engine/fontes";
@@ -49,12 +50,14 @@ export function renderizarPrancha(prancha: Prancha): HTMLCanvasElement {
 
     const mascara = obterMascara(camada.id);
 
-    // Duas escalas independentes: cada eixo usa a sua.
     const largura = fonte.width * camada.escalaX;
     const altura = fonte.height * camada.escalaY;
 
-    // Camada invisível por transformação inválida não deve quebrar o desenho.
     if (largura <= 0 || altura <= 0) continue;
+
+    // Constante local: o TypeScript consegue garantir que não é null
+    // na hora do drawImage. Uma variável de módulo ele não garante.
+    let telaComMascara: HTMLCanvasElement | null = null;
 
     if (mascara) {
       telaCamada = obterTela(telaCamada, fonte.width, fonte.height);
@@ -75,14 +78,46 @@ export function renderizarPrancha(prancha: Prancha): HTMLCanvasElement {
       ctxCamada.drawImage(mascara, 0, 0, fonte.width, fonte.height);
       ctxCamada.globalCompositeOperation = "source-over";
 
-      ctx.globalAlpha = camada.opacidade;
-      ctx.filter = "none";
-      ctx.drawImage(telaCamada, camada.x, camada.y, largura, altura);
-    } else {
-      ctx.globalAlpha = camada.opacidade;
-      ctx.filter = filtroCss(camada.ajustes);
-      ctx.drawImage(fonte, camada.x, camada.y, largura, altura);
+      telaComMascara = telaCamada;
     }
+
+    // save/restore por camada: a rotação altera a matriz do contexto e,
+    // sem isolar, contaminaria todas as camadas seguintes.
+    ctx.save();
+    ctx.globalAlpha = camada.opacidade;
+
+    const temRotacao = camada.angulo !== 0;
+
+    if (temRotacao) {
+      const cx = camada.x + largura / 2;
+      const cy = camada.y + altura / 2;
+      ctx.translate(cx, cy);
+      ctx.rotate((camada.angulo * Math.PI) / 180);
+    }
+
+    if (telaComMascara) {
+      ctx.filter = "none";
+      if (temRotacao) {
+        ctx.drawImage(
+          telaComMascara,
+          -largura / 2,
+          -altura / 2,
+          largura,
+          altura
+        );
+      } else {
+        ctx.drawImage(telaComMascara, camada.x, camada.y, largura, altura);
+      }
+    } else {
+      ctx.filter = filtroCss(camada.ajustes);
+      if (temRotacao) {
+        ctx.drawImage(fonte, -largura / 2, -altura / 2, largura, altura);
+      } else {
+        ctx.drawImage(fonte, camada.x, camada.y, largura, altura);
+      }
+    }
+
+    ctx.restore();
   }
 
   ctx.globalAlpha = 1;

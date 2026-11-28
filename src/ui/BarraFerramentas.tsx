@@ -10,6 +10,8 @@ type Props = {
   onRaio: (v: number) => void;
   tolerancia: number;
   onTolerancia: (v: number) => void;
+  angulo: number;
+  onAngulo: (v: number) => void;
   onLimparMascara: () => void;
   onInverterMascara: () => void;
   onEncaixar: () => void;
@@ -23,7 +25,7 @@ const BOTOES: { valor: Ferramenta; rotulo: string; dica: string }[] = [
   {
     valor: "mover",
     rotulo: "Mover",
-    dica: "Arraste para mover; use as 8 alças para redimensionar. Shift mantém a proporção, Alt desliga o ímã de alinhamento.",
+    dica: "Arraste para mover; 8 alças para redimensionar; a bolinha acima gira. Shift mantém proporção ou trava 15°, Alt desliga o ímã.",
   },
   {
     valor: "ocultar",
@@ -59,6 +61,8 @@ export default function BarraFerramentas({
   onRaio,
   tolerancia,
   onTolerancia,
+  angulo,
+  onAngulo,
   onLimparMascara,
   onInverterMascara,
   onEncaixar,
@@ -119,15 +123,43 @@ export default function BarraFerramentas({
       )}
 
       {ferramenta === "mover" && (
-        <button
-          type="button"
-          onClick={onEncaixar}
-          disabled={!temCamada}
-          title="Devolve a camada ao centro, no tamanho que cabe na prancha"
-          className="rounded border border-white/15 px-2.5 py-1 text-[11px] hover:bg-white/5 disabled:pointer-events-none disabled:opacity-40"
-        >
-          Encaixar na prancha
-        </button>
+        <>
+          <label className="flex items-center gap-2 text-[11px] text-neutral-400">
+            Ângulo
+            <input
+              type="range"
+              min={0}
+              max={359}
+              value={Math.round(angulo)}
+              onChange={(e) => onAngulo(Number(e.target.value))}
+              disabled={!temCamada}
+              className="h-1 w-24 accent-[#c98a5e]"
+            />
+            <span className="w-9 tabular-nums text-neutral-300">
+              {Math.round(angulo)}°
+            </span>
+          </label>
+
+          <button
+            type="button"
+            onClick={() => onAngulo(0)}
+            disabled={!temCamada || Math.round(angulo) === 0}
+            className="rounded border border-white/15 px-2 py-1 text-[11px] hover:bg-white/5 disabled:pointer-events-none disabled:opacity-40"
+            title="Devolve a camada à posição original (0°)"
+          >
+            0°
+          </button>
+
+          <button
+            type="button"
+            onClick={onEncaixar}
+            disabled={!temCamada}
+            title="Centraliza a camada no tamanho que cabe na prancha"
+            className="rounded border border-white/15 px-2.5 py-1 text-[11px] hover:bg-white/5 disabled:pointer-events-none disabled:opacity-40"
+          >
+            Encaixar na prancha
+          </button>
+        </>
       )}
 
       <button
