@@ -139,6 +139,27 @@ export function aplicarCanvasNaMascara(
 }
 
 /**
+ * Cria a máscara de uma camada a partir de uma tela já pronta.
+ * Usada só na restauração da sessão salva: o conteúdo vem do navegador,
+ * então é copiado para uma tela própria — nunca guardamos a referência
+ * recebida, para que o chamador não altere a máscara por acidente.
+ */
+export function definirMascara(
+  camadaId: string,
+  tela: HTMLCanvasElement
+): void {
+  const copia = document.createElement("canvas");
+  copia.width = tela.width;
+  copia.height = tela.height;
+
+  const ctx = copia.getContext("2d");
+  if (!ctx) return;
+
+  ctx.drawImage(tela, 0, 0);
+  mascaras.set(camadaId, copia);
+}
+
+/**
  * Inverte a máscara: o que estava escondido aparece, o que estava visível some.
  * É o atalho para "manter só o que eu selecionei".
  */
@@ -165,6 +186,7 @@ export function inverterMascara(camadaId: string): void {
   ctx.clearRect(0, 0, tela.width, tela.height);
   ctx.drawImage(copia, 0, 0);
 }
+
 
 /**
  * Limpar a máscara agora REMOVE a máscara da camada, em vez de só apagar o

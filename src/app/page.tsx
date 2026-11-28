@@ -1,7 +1,7 @@
 // src/app/page.tsx
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent } from "react";
 import { abrirArquivoDeImagem } from "@/formats/imagem";
 import {
@@ -53,6 +53,13 @@ import {
   registrarInicial,
   removerInicial,
 } from "@/engine/estadoInicial";
+import {
+  guardarOriginal,
+  limparOriginais,
+  removerOriginal,
+} from "@/engine/originais";
+import { apagarSessao, restaurarSessao, salvarSessao } from "@/engine/persistencia";
+import IndicadorSessao from "@/ui/IndicadorSessao";
 import { selecionarPorCor } from "@/engine/varinha";
 import { useSessao } from "@/cloud/useSessao";
 import Palco from "@/canvas/Palco";
@@ -103,6 +110,15 @@ export default function Home() {
   // É limpa sempre que o usuário faz uma edição nova — não se refaz
   // um caminho que a pessoa abandonou.
   const [pilhaRefazer, setPilhaRefazer] = useState<PassoReceita[]>([]);
+
+  const [estadoSessao, setEstadoSessao] = useState<
+    "inativa" | "salvando" | "salva" | "erro"
+  >("inativa");
+  const [sessaoSalvaEm, setSessaoSalvaEm] = useState<string | null>(null);
+  const [restaurando, setRestaurando] = useState(true);
+
+  // Evita regravar logo após restaurar: a restauração já é o estado atual.
+  const ignorarProximaGravacao = useRef(false);
 
   // Projeto aberto da nuvem que ainda espera a imagem base.
   const [receitaPendente, setReceitaPendente] = useState<Receita | null>(null);
@@ -204,6 +220,136 @@ export default function Home() {
     recalcularNitidez(resultado);
   }
 
+    async function gravarSessao() {
+    if (!prancha) return;
+
+    const resultado = await salvarSessao({ prancha, receita, selecionadaId });
+
+    if (!resultado.ok) {
+      setEstadoSessao("erro");
+      setErro(
+        `Não foi possível salvar no navegador: ${resultado.motivo ?? "motivo desconhecido"}.`
+      );
+      return;
+    }
+
+    setEstadoSessao("salva");
+    setSessaoSalvaEm(resultado.salvoEm ?? null);
+  }
+
+  async function descartarSessao() {
+    const confirmado = window.confirm(
+      "Descartar apaga a prancha atual E o que está guardado no navegador. Não há como desfazer. Continuar?"
+    );
+    if (!confirmado) return;
+
+    await apagarSessao();
+
+    limparFontes();
+    limparNitidezes();
+    limparMascaras();
+    limparIniciais();
+    limparOriginais();
+    limparOriginais();
+
+    setPrancha(null);
+    setSelecionadaId(null);
+    setReceita(receitaVazia());
+    setPilhaRefazer([]);
+    setSessaoSalvaEm(null);
+    setEstadoSessao("inativa");
+    setAviso("Sessão descartada. O app voltou ao estado inicial.");
+    setVersao((v) => v + 1);
+  }
+
+  // Restauração: roda uma vez, ao abrir a página.
+  // IndexedDB só existe no navegador, então NADA disso pode acontecer
+  // durante a renderização — é exatamente a regra que evita o erro de
+  // prerender do Next.js que já nos pegou antes.
+  useEffect(() => {
+    let ativo = true;
+
+    (async () => {
+      const resultado = await restaurarSessao();
+      if (!ativo) return;
+
+      if (!resultado.ok) {
+        if (resultado.motivo === "nada-salvo") {
+          setEstadoSessao("inativa");
+        } else {
+          setEstadoSessao("erro");
+          setErro(`Não foi possível restaurar a sessão salva: ${resultado.motivo}.`);
+        }
+        setRestaurando(false);
+        return;
+      }
+
+      const { sessao } = resultado;
+
+      ignorarProximaGravacao.current = true;
+      setPrancha(sessao.prancha);
+      setReceita(sessao.receita);
+      setSelecionadaId(sessao.selecionadaId);
+      setSessaoSalvaEm(sessao.salvoEm);
+      setEstadoSessao("salva");
+      setVersao((v) => v + 1);
+      setRestaurando(false);
+
+      const partes = [
+        `Sessão restaurada: ${sessao.camadasComFonte} ${
+          sessao.camadasComFonte === 1 ? "camada" : "camadas"
+        }.`,
+      ];
+      if (sessao.camadasSemFonte > 0) {
+        partes.push(
+          `${sessao.camadasSemFonte} ${
+            sessao.camadasSemFonte === 1 ? "camada ficou" : "camadas ficaram"
+          } sem imagem e não ${sessao.camadasSemFonte === 1 ? "aparece" : "aparecem"}.`
+        );
+      }
+      // Máscaras: anuncia quantas voltaram. Se alguma ficou pelo caminho,
+      // o usuário precisa saber AGORA — não quando conferir no olho.
+      if (sessao.mascarasGravadas > 0) {
+        partes.push(
+          `${sessao.mascarasRestauradas} de ${sessao.mascarasGravadas} ${
+            sessao.mascarasGravadas === 1 ? "máscara restaurada" : "máscaras restauradas"
+          }.`
+        );
+      }
+      setAviso(partes.join(" "));
+
+      await recalcularNitidez(sessao.prancha);
+    })();
+
+    return () => {
+      ativo = false;
+    };
+  }, []);
+
+  // Gravação automática, 1,2 s depois da última alteração.
+  // O timer é reiniciado a cada mudança, então um arraste inteiro gera
+  // UMA gravação, não uma por quadro.
+  useEffect(() => {
+    if (restaurando) return;
+    if (!prancha) return;
+
+    if (ignorarProximaGravacao.current) {
+      ignorarProximaGravacao.current = false;
+      return;
+    }
+
+    setEstadoSessao("salvando");
+    const timer = setTimeout(() => {
+      void gravarSessao();
+    }, 1200);
+
+    return () => clearTimeout(timer);
+    // versao entra na lista porque a MÁSCARA não altera prancha nem receita:
+    // ela vive num Map à parte e só sinaliza mudança pelo contador de versão.
+    // Sem isso, pintar máscara nunca dispara gravação — e o F5 perde o recorte.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prancha, receita, selecionadaId, restaurando, versao]);
+
   function indiceDaCamada(id: string): number {
     if (!prancha) return 0;
     const i = prancha.camadas.findIndex((c) => c.id === id);
@@ -277,6 +423,7 @@ export default function Home() {
     );
     const base = nova.camadas[0];
     guardarFonte(base.id, resultado.bitmap);
+    guardarOriginal(base.id, arquivo);
     registrarInicial(base.id, transformacaoDe(base));
 
     setSelecionadaId(base.id);
@@ -344,6 +491,7 @@ export default function Home() {
     );
 
     guardarFonte(camada.id, resultado.bitmap);
+    guardarOriginal(camada.id, arquivo);
 
     setPrancha({
       ...prancha,
@@ -394,6 +542,7 @@ export default function Home() {
     removerMascara(id);
     esquecerNitidez(id);
     removerInicial(id);
+    removerOriginal(id);
 
     const restantes = prancha.camadas.filter((c) => c.id !== id);
     setPrancha({ ...prancha, camadas: restantes });
@@ -779,7 +928,7 @@ export default function Home() {
 
   return (
     <div className="flex h-screen w-screen flex-col bg-[#141417] text-neutral-200">
-      <header className="flex items-center gap-4 border-b border-white/10 px-4 py-3">
+            <header className="flex flex-wrap items-center gap-4 border-b border-white/10 px-4 py-3">
         <span className="text-sm font-semibold tracking-wide text-[#c98a5e]">
           CAMBRAIA
         </span>
@@ -806,6 +955,17 @@ export default function Home() {
         </div>
 
         <label className="cursor-pointer rounded border border-white/15 px-3 py-1.5 text-sm hover:bg-white/5">
+          <IndicadorSessao
+            estado={estadoSessao}
+            salvoEm={sessaoSalvaEm}
+            temPrancha={prancha !== null}
+            onSalvarAgora={() => {
+              void gravarSessao();
+            }}
+            onDescartar={() => {
+              void descartarSessao();
+            }}
+          />
           {prancha ? "Nova prancha" : "Abrir imagem"}
           <input
             type="file"
