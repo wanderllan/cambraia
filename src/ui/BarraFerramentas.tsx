@@ -21,7 +21,11 @@ type Props = {
 };
 
 const BOTOES: { valor: Ferramenta; rotulo: string; dica: string }[] = [
-  { valor: "navegar", rotulo: "Navegar", dica: "Só olhar a imagem" },
+  {
+    valor: "navegar",
+    rotulo: "Navegar",
+    dica: "Arraste para mover a tela. A roda do mouse dá zoom em torno do cursor.",
+  },
   {
     valor: "mover",
     rotulo: "Mover",

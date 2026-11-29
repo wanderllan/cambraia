@@ -476,7 +476,7 @@ export default function PainelConta({
           {projetos.map((p) => (
             <li
               key={p.id}
-              className="rounded border border-white/10 bg-white/[0.02] px-2 py-1.5"
+              className="rounded border border-white/10 bg-white/2 px-2 py-1.5"
             >
               <p className="truncate text-[11px] text-neutral-200">{p.nome}</p>
               <p className="text-[10px] tabular-nums text-neutral-500">

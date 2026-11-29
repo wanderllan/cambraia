@@ -1,7 +1,7 @@
 // src/canvas/Palco.tsx
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as EventoPonteiro } from "react";
 import type { Prancha } from "@/core/prancha";
 import { renderizarPrancha } from "@/engine/renderizar";
@@ -79,6 +79,12 @@ const DISTANCIA_ALCA_GIRO = 28;
 
 const LIMIAR_IMA_TELA = 6;
 
+// Zoom é um multiplicador sobre o "cabe na tela".
+// 0,2 = cinco vezes menor que o encaixe; 25 = bem perto do pixel.
+const ZOOM_MIN = 0.2;
+const ZOOM_MAX = 25;
+const PASSO_BOTAO = 1.25;
+
 const CURSOR_ALCA: Record<Alca, string> = {
   nw: "nwse-resize",
   se: "nwse-resize",
@@ -91,6 +97,11 @@ const CURSOR_ALCA: Record<Alca, string> = {
 };
 
 type Arraste =
+  | {
+      tipo: "pan";
+      inicioCliente: { x: number; y: number };
+      panInicial: { x: number; y: number };
+    }
   | {
       tipo: "mover";
       inicio: Ponto;
@@ -116,6 +127,16 @@ type Arraste =
 
 type Guias = { verticais: number[]; horizontais: number[] };
 const GUIAS_VAZIAS: Guias = { verticais: [], horizontais: [] };
+
+// Estado da visualização. panX e panY são o deslocamento em pixels de tela
+// a partir da posição "centralizada". Zero significa imagem no centro.
+interface Visao {
+  zoom: number;
+  panX: number;
+  panY: number;
+}
+
+const VISAO_PADRAO: Visao = { zoom: 1, panX: 0, panY: 0 };
 
 export default function Palco({
   prancha,
@@ -148,11 +169,15 @@ export default function Palco({
   } | null>(null);
   const arrasteRef = useRef<Arraste | null>(null);
   const guiasRef = useRef<Guias>(GUIAS_VAZIAS);
-  // Última transformação aplicada durante o arraste. Lida no "soltar" para
-  // registrar o passo sem depender de o React já ter propagado o estado.
   const transformacaoAtualRef = useRef<Transformacao | null>(null);
 
-  // Geometria da camada selecionada, em unidades da prancha.
+  const [visao, setVisao] = useState<Visao>(VISAO_PADRAO);
+
+  // Percentual exibido no controle de zoom. Fica em estado para o rótulo
+  // atualizar, mas é escrito de dentro do desenho — e o desenho NÃO depende
+  // deste número, então não existe laço de redesenho.
+  const [percentual, setPercentual] = useState(100);
+
   const geometria: GeometriaCamada | null = caixaCamada
     ? {
         x: caixaCamada.x,
@@ -193,30 +218,57 @@ export default function Palco({
 
       const composta = renderizarPrancha(prancha);
 
-      const escala = Math.min(
+      // Escala do encaixe (imagem inteira dentro da área) multiplicada
+      // pelo zoom escolhido. Daqui sai a escala REAL usada em tudo.
+      const escalaEncaixe = Math.min(
         larguraCss / prancha.largura,
         alturaCss / prancha.altura
       );
+      const escala = escalaEncaixe * visao.zoom;
+
       const largura = prancha.largura * escala;
       const altura = prancha.altura * escala;
-      const x = (larguraCss - largura) / 2;
-      const y = (alturaCss - altura) / 2;
+      const x = (larguraCss - largura) / 2 + visao.panX;
+      const y = (alturaCss - altura) / 2 + visao.panY;
 
       ajusteRef.current = { escala, x, y };
 
-      const TAM = 12;
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(x, y, largura, altura);
-      ctx.clip();
-      for (let cy = 0; cy < altura; cy += TAM) {
-        for (let cx = 0; cx < largura; cx += TAM) {
-          const par = (Math.floor(cx / TAM) + Math.floor(cy / TAM)) % 2 === 0;
-          ctx.fillStyle = par ? "#202024" : "#2a2a30";
-          ctx.fillRect(x + cx, y + cy, TAM, TAM);
+      const pct = Math.round(escala * 100);
+      setPercentual((atual) => (atual === pct ? atual : pct));
+
+      // Área efetivamente visível: o xadrez só é desenhado aqui.
+      // Sem esse recorte, com zoom alto o laço tentaria criar centenas de
+      // milhares de quadradinhos e travaria o navegador.
+      const visivelX0 = Math.max(x, 0);
+      const visivelY0 = Math.max(y, 0);
+      const visivelX1 = Math.min(x + largura, larguraCss);
+      const visivelY1 = Math.min(y + altura, alturaCss);
+
+      if (visivelX1 > visivelX0 && visivelY1 > visivelY0) {
+        const TAM = 12;
+        const inicioX = x + Math.floor((visivelX0 - x) / TAM) * TAM;
+        const inicioY = y + Math.floor((visivelY0 - y) / TAM) * TAM;
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(
+          visivelX0,
+          visivelY0,
+          visivelX1 - visivelX0,
+          visivelY1 - visivelY0
+        );
+        ctx.clip();
+
+        for (let cy = inicioY; cy < visivelY1; cy += TAM) {
+          for (let cx = inicioX; cx < visivelX1; cx += TAM) {
+            const par =
+              (Math.round((cx - x) / TAM) + Math.round((cy - y) / TAM)) % 2 === 0;
+            ctx.fillStyle = par ? "#202024" : "#2a2a30";
+            ctx.fillRect(cx, cy, TAM, TAM);
+          }
         }
+        ctx.restore();
       }
-      ctx.restore();
 
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
@@ -280,7 +332,6 @@ export default function Palco({
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Alças quadradas, seguindo a rotação.
         ctx.fillStyle = "#c98a5e";
         ctx.strokeStyle = "#141417";
         ctx.lineWidth = 1.5;
@@ -302,7 +353,6 @@ export default function Palco({
           ctx.stroke();
         }
 
-        // Haste e bolinha de girar, acima da borda superior já girada.
         const topoMeio = paraTela(
           localParaPrancha(
             pontoDaAlca("n", geometria.largura, geometria.altura),
@@ -385,10 +435,43 @@ export default function Palco({
       observador.disconnect();
       cancelAnimationFrame(pedido);
     };
-    // "geometria" é derivada de caixaCamada, que já está na lista.
-    // Incluí-la provocaria laço: o objeto é recriado a cada render.
+    // visao entra na lista: mudar zoom ou arrastar a tela precisa redesenhar.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [prancha, versao, ferramenta, caixaCamada]);
+  }, [prancha, versao, ferramenta, caixaCamada, visao]);
+
+  // Roda do mouse dá zoom em torno do ponteiro.
+  // Listener nativo com passive: false porque o React registra "wheel" como
+  // passivo, e sem isso o preventDefault não tem efeito (o navegador rolaria
+  // a página em vez de dar zoom).
+  useEffect(() => {
+    const area = areaRef.current;
+    if (!area) return;
+
+    function aoRolar(evento: WheelEvent) {
+      if (!prancha) return;
+
+      // Clicar nos botões de zoom não deve dar zoom no palco.
+      const alvo = evento.target as HTMLElement | null;
+      if (alvo && alvo.closest("[data-visao]")) return;
+
+      evento.preventDefault();
+
+      const r = area!.getBoundingClientRect();
+      const ancora = { x: evento.clientX - r.left, y: evento.clientY - r.top };
+
+      // Fator exponencial: cada "clique" da roda multiplica em vez de somar,
+      // então a sensação é a mesma no zoom perto e no longe.
+      const fator = Math.exp(
+        -evento.deltaY * (evento.ctrlKey ? 0.0012 : 0.0022)
+      );
+
+      aplicarZoom(visao.zoom * fator, ancora);
+    }
+
+    area.addEventListener("wheel", aoRolar, { passive: false });
+    return () => area.removeEventListener("wheel", aoRolar);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prancha, visao]);
 
   useEffect(() => {
     caminhoRef.current = [];
@@ -418,13 +501,9 @@ export default function Palco({
     };
   }
 
-  /** Coordenada de tela a partir da posição da alça de girar, na prancha. */
   function posicaoAlcaGiro(g: GeometriaCamada): Ponto {
     const centro = centroDaCamada(g);
-    const topoMeio = localParaPrancha(
-      pontoDaAlca("n", g.largura, g.altura),
-      g
-    );
+    const topoMeio = localParaPrancha(pontoDaAlca("n", g.largura, g.altura), g);
 
     const dx = topoMeio.x - centro.x;
     const dy = topoMeio.y - centro.y;
@@ -439,7 +518,6 @@ export default function Palco({
     };
   }
 
-  /** Converte para pixel da fonte, respeitando escala E rotação. */
   function paraCamada(clientX: number, clientY: number) {
     const base = telaParaPrancha(clientX, clientY);
     if (!base || !prancha || !camadaAtivaId || !geometria) return null;
@@ -458,7 +536,6 @@ export default function Palco({
     };
   }
 
-  /** Qual alça está sob o ponteiro. Trabalha em coordenada da ÁREA. */
   function alcaSob(clientX: number, clientY: number): Alca | null {
     const area = areaRef.current;
     if (!area || !geometria) return null;
@@ -492,8 +569,7 @@ export default function Palco({
     const p = paraTela(posicaoAlcaGiro(geometria));
 
     return (
-      Math.hypot(clientX - r.left - p.x, clientY - r.top - p.y) <=
-      RAIO_ACERTO
+      Math.hypot(clientX - r.left - p.x, clientY - r.top - p.y) <= RAIO_ACERTO
     );
   }
 
@@ -508,8 +584,98 @@ export default function Palco({
     );
   }
 
+  // -------------------------------------------------------------------------
+  // Zoom
+  // -------------------------------------------------------------------------
+
+  /**
+   * Aplica um novo zoom mantendo fixo o ponto da prancha que está sob
+   * "ancora" (em coordenada da área). Sem essa âncora, o zoom sempre puxaria
+   * para o centro e o detalhe que você estava olhando fugiria da tela.
+   */
+  function aplicarZoom(novoZoom: number, ancora: Ponto | null) {
+    const area = areaRef.current;
+    if (!area || !prancha) return;
+
+    const larguraCss = area.clientWidth;
+    const alturaCss = area.clientHeight;
+    if (larguraCss <= 0 || alturaCss <= 0) return;
+
+    const escalaEncaixe = Math.min(
+      larguraCss / prancha.largura,
+      alturaCss / prancha.altura
+    );
+    if (escalaEncaixe <= 0) return;
+
+    const zoomFinal = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, novoZoom));
+
+    const escalaAtual = escalaEncaixe * visao.zoom;
+    const escalaNova = escalaEncaixe * zoomFinal;
+
+    const alvo = ancora ?? { x: larguraCss / 2, y: alturaCss / 2 };
+
+    // Ponto da prancha sob a âncora, com a escala atual.
+    const centroAtualX = (larguraCss - prancha.largura * escalaAtual) / 2;
+    const centroAtualY = (alturaCss - prancha.altura * escalaAtual) / 2;
+
+    const pontoX = (alvo.x - centroAtualX - visao.panX) / escalaAtual;
+    const pontoY = (alvo.y - centroAtualY - visao.panY) / escalaAtual;
+
+    // Posição que esse mesmo ponto precisa ocupar com a escala nova.
+    const centroNovoX = (larguraCss - prancha.largura * escalaNova) / 2;
+    const centroNovoY = (alturaCss - prancha.altura * escalaNova) / 2;
+
+    setVisao({
+      zoom: zoomFinal,
+      panX: alvo.x - pontoX * escalaNova - centroNovoX,
+      panY: alvo.y - pontoY * escalaNova - centroNovoY,
+    });
+  }
+
+  function aumentarZoom() {
+    aplicarZoom(visao.zoom * PASSO_BOTAO, null);
+  }
+
+  function diminuirZoom() {
+    aplicarZoom(visao.zoom / PASSO_BOTAO, null);
+  }
+
+  function ajustarNaTela() {
+    setVisao(VISAO_PADRAO);
+  }
+
+  function zoomReal() {
+    const area = areaRef.current;
+    if (!area || !prancha) return;
+
+    const escalaEncaixe = Math.min(
+      area.clientWidth / prancha.largura,
+      area.clientHeight / prancha.altura
+    );
+    if (escalaEncaixe <= 0) return;
+
+    // 1:1 significa um pixel da imagem por um pixel de tela.
+    aplicarZoom(1 / escalaEncaixe, null);
+  }
+
+  // -------------------------------------------------------------------------
+  // Ponteiro
+  // -------------------------------------------------------------------------
+
   function aoDescer(evento: EventoPonteiro<HTMLDivElement>) {
-    if (!prancha || ferramenta === "navegar") return;
+    if (!prancha) return;
+
+    // Navegar arrasta a tela. O botão do meio do mouse faz o mesmo em
+    // qualquer ferramenta — é o atalho que quem edita imagem já tem no dedo.
+    if (ferramenta === "navegar" || evento.button === 1) {
+      evento.currentTarget.setPointerCapture(evento.pointerId);
+      arrasteRef.current = {
+        tipo: "pan",
+        inicioCliente: { x: evento.clientX, y: evento.clientY },
+        panInicial: { x: visao.panX, y: visao.panY },
+      };
+      return;
+    }
 
     const base = telaParaPrancha(evento.clientX, evento.clientY);
     if (!base) return;
@@ -520,11 +686,8 @@ export default function Palco({
       const camada = prancha.camadas.find((c) => c.id === camadaAtivaId);
       if (!camada) return;
 
-      // Alça de girar tem prioridade: fica fora da caixa e não colide
-      // com nenhuma das oito alças comuns.
       if (sobreAlcaGiro(evento.clientX, evento.clientY)) {
         const centro = centroDaCamada(geometria);
-        evento.currentTarget.setPointerCapture(evento.pointerId);
         const inicialRot: Transformacao = {
           x: camada.x,
           y: camada.y,
@@ -533,6 +696,7 @@ export default function Palco({
           angulo: camada.angulo,
         };
         transformacaoAtualRef.current = inicialRot;
+        evento.currentTarget.setPointerCapture(evento.pointerId);
         arrasteRef.current = {
           tipo: "rotacionar",
           centro,
@@ -551,7 +715,6 @@ export default function Palco({
         const fonteH = geometria.altura / camada.escalaY;
         if (fonteW <= 0 || fonteH <= 0) return;
 
-        evento.currentTarget.setPointerCapture(evento.pointerId);
         const inicialRed: Transformacao = {
           x: camada.x,
           y: camada.y,
@@ -560,6 +723,7 @@ export default function Palco({
           angulo: camada.angulo,
         };
         transformacaoAtualRef.current = inicialRed;
+        evento.currentTarget.setPointerCapture(evento.pointerId);
         arrasteRef.current = {
           tipo: "redimensionar",
           alca,
@@ -572,7 +736,6 @@ export default function Palco({
       }
 
       if (dentroDaCamada(base)) {
-        evento.currentTarget.setPointerCapture(evento.pointerId);
         const inicialMov: Transformacao = {
           x: camada.x,
           y: camada.y,
@@ -581,6 +744,7 @@ export default function Palco({
           angulo: camada.angulo,
         };
         transformacaoAtualRef.current = inicialMov;
+        evento.currentTarget.setPointerCapture(evento.pointerId);
         arrasteRef.current = {
           tipo: "mover",
           inicio: base,
@@ -636,6 +800,18 @@ export default function Palco({
     if (!area) return;
 
     const arraste = arrasteRef.current;
+
+    // Arraste da tela (navegação).
+    if (arraste && arraste.tipo === "pan") {
+      area.style.cursor = "grabbing";
+      setVisao({
+        zoom: visao.zoom,
+        panX: arraste.panInicial.x + (evento.clientX - arraste.inicioCliente.x),
+        panY: arraste.panInicial.y + (evento.clientY - arraste.inicioCliente.y),
+      });
+      return;
+    }
+
     if (arraste && prancha && camadaAtivaId) {
       const base = telaParaPrancha(evento.clientX, evento.clientY);
       if (!base) return;
@@ -723,10 +899,7 @@ export default function Palco({
         area.style.cursor = "grabbing";
 
         const atual =
-          (Math.atan2(
-            base.y - arraste.centro.y,
-            base.x - arraste.centro.x
-          ) *
+          (Math.atan2(base.y - arraste.centro.y, base.x - arraste.centro.x) *
             180) /
           Math.PI;
 
@@ -734,18 +907,9 @@ export default function Palco({
           arraste.anguloInicial + (atual - arraste.inicioPonteiro)
         );
 
-        // Shift trava em múltiplos de 15°: 0, 15, 30, 45…
         if (evento.shiftKey) {
           novo = normalizarAngulo(Math.round(novo / 15) * 15);
         }
-
-        transformacaoAtualRef.current = {
-          x: camada.x,
-          y: camada.y,
-          escalaX: camada.escalaX,
-          escalaY: camada.escalaY,
-          angulo: novo,
-        };
 
         onTransformar(camadaAtivaId, {
           x: camada.x,
@@ -754,6 +918,14 @@ export default function Palco({
           escalaY: camada.escalaY,
           angulo: novo,
         });
+
+        transformacaoAtualRef.current = {
+          x: camada.x,
+          y: camada.y,
+          escalaX: camada.escalaX,
+          escalaY: camada.escalaY,
+          angulo: novo,
+        };
         return;
       }
 
@@ -799,6 +971,8 @@ export default function Palco({
           area.style.cursor = base && dentroDaCamada(base) ? "move" : "default";
         }
       }
+    } else if (ferramenta === "navegar") {
+      area.style.cursor = "grab";
     } else {
       area.style.cursor = "";
     }
@@ -857,11 +1031,16 @@ export default function Palco({
       arrasteRef.current = null;
       guiasRef.current = GUIAS_VAZIAS;
 
-      // Registra o passo no histórico AGORA, no fim do arraste.
-      // Registrar a cada movimento encheria a Receita de cartões.
-      const final = transformacaoAtualRef.current;
-      if (camadaAtivaId && final && !mesmaTransformacao(arraste.inicial, final)) {
-        onTransformacaoFinalizada(camadaAtivaId, arraste.inicial, final);
+      // Navegar não gera cartão no histórico: mover a tela não altera a imagem.
+      if (
+        arraste.tipo !== "pan" &&
+        camadaAtivaId &&
+        transformacaoAtualRef.current
+      ) {
+        const final = transformacaoAtualRef.current;
+        if (!mesmaTransformacao(arraste.inicial, final)) {
+          onTransformacaoFinalizada(camadaAtivaId, arraste.inicial, final);
+        }
       }
       transformacaoAtualRef.current = null;
 
@@ -900,7 +1079,7 @@ export default function Palco({
 
   const cursorBase =
     ferramenta === "navegar"
-      ? ""
+      ? "cursor-grab"
       : ferramenta === "mover"
         ? ""
         : ferramenta === "varinha"
@@ -917,11 +1096,62 @@ export default function Palco({
       className={`relative flex-1 overflow-hidden bg-[#141417] ${cursorBase}`}
     >
       <canvas ref={canvasRef} className="block touch-none" />
+
       {!prancha && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <p className="text-sm text-neutral-500">
-            Nenhuma prancha aberta. Use “Abrir imagem”.
-          </p>
+          <div className="text-center">
+            <p className="text-sm text-neutral-500">
+              Nenhuma prancha aberta. Use “Abrir imagem”.
+            </p>
+            <p className="mt-1 text-xs text-neutral-600">
+              Ou cole uma imagem com Ctrl + V.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {prancha && (
+        <div
+          data-visao="1"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute bottom-3 right-3 flex items-center gap-0.5 rounded border border-white/15 bg-[#17171b]/95 px-1 py-1 text-[11px] text-neutral-300 shadow-lg"
+        >
+          <button
+            type="button"
+            onClick={diminuirZoom}
+            title="Diminuir zoom"
+            className="h-6 w-6 rounded hover:bg-white/10"
+          >
+            −
+          </button>
+          <span className="w-11 text-center tabular-nums text-neutral-400">
+            {percentual}%
+          </span>
+          <button
+            type="button"
+            onClick={aumentarZoom}
+            title="Aumentar zoom"
+            className="h-6 w-6 rounded hover:bg-white/10"
+          >
+            +
+          </button>
+          <span className="mx-1 h-4 w-px bg-white/15" />
+          <button
+            type="button"
+            onClick={ajustarNaTela}
+            title="Encaixar a imagem inteira na tela"
+            className="rounded px-1.5 py-0.5 hover:bg-white/10"
+          >
+            Ajustar
+          </button>
+          <button
+            type="button"
+            onClick={zoomReal}
+            title="Mostrar a imagem no tamanho real dos pixels"
+            className="rounded px-1.5 py-0.5 hover:bg-white/10"
+          >
+            1:1
+          </button>
         </div>
       )}
     </div>
@@ -956,11 +1186,7 @@ function imaEm(
   return { deslocamento, guia };
 }
 
-/**
- * Duas transformações são "a mesma" quando a diferença é menor que meio
- * pixel / um milésimo de escala / meio grau. Comparar com "===" criaria
- * cartões de arraste que não saíram do lugar.
- */
+/** Duas transformações são "a mesma" abaixo de meio pixel / meio grau. */
 function mesmaTransformacao(a: Transformacao, b: Transformacao): boolean {
   return (
     Math.abs(a.x - b.x) < 0.5 &&

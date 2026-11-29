@@ -2,7 +2,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { ChangeEvent } from "react";
 import { abrirArquivoDeImagem } from "@/formats/imagem";
 import {
   atualizarCamada,
@@ -59,6 +58,7 @@ import {
   removerOriginal,
 } from "@/engine/originais";
 import { apagarSessao, restaurarSessao, salvarSessao } from "@/engine/persistencia";
+import { extrairImagemColada } from "@/engine/colar";
 import IndicadorSessao from "@/ui/IndicadorSessao";
 import { selecionarPorCor } from "@/engine/varinha";
 import { useSessao } from "@/cloud/useSessao";
@@ -119,6 +119,10 @@ export default function Home() {
 
   // Evita regravar logo após restaurar: a restauração já é o estado atual.
   const ignorarProximaGravacao = useRef(false);
+    // Impede que dois Ctrl + V rápidos abram duas pranchas ao mesmo tempo.
+  // Como a abertura é assíncrona (decodificar a imagem leva tempo), sem esta
+  // trava o segundo clique entraria antes do primeiro terminar.
+  const colandoRef = useRef(false);
 
   // Projeto aberto da nuvem que ainda espera a imagem base.
   const [receitaPendente, setReceitaPendente] = useState<Receita | null>(null);
@@ -159,6 +163,74 @@ export default function Home() {
     return () => window.removeEventListener("keydown", aoTeclar);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prancha, receita, pilhaRefazer]);
+
+    // Colagem com Ctrl + V.
+  // A regra central: só intercepto quando existe imagem na área de
+  // transferência. Colar texto continua 100% nas mãos do navegador.
+  useEffect(() => {
+    function aoColar(evento: ClipboardEvent) {
+      const alvo = evento.target as HTMLElement | null;
+      const digitando =
+        alvo?.tagName === "INPUT" ||
+        alvo?.tagName === "TEXTAREA" ||
+        alvo?.isContentEditable === true;
+
+      // Usuário colando num campo de texto: não é conosco.
+      if (digitando) return;
+
+      const resultado = extrairImagemColada(evento.clipboardData);
+
+      // Sem imagem: deixa o navegador fazer o que faria sem o app.
+      if (resultado.estado === "sem-imagem") return;
+
+      // Daqui para frente a colagem é nossa. O preventDefault evita que o
+      // navegador abra a imagem numa aba nova por cima do app.
+      evento.preventDefault();
+
+      if (resultado.estado === "recusado") {
+        setErro(resultado.motivo);
+        return;
+      }
+
+      if (colandoRef.current) {
+        setAviso("Já existe uma imagem sendo processada. Aguarde terminar.");
+        return;
+      }
+
+      colandoRef.current = true;
+      setErro(null);
+
+      const tinhaPrancha = prancha !== null;
+
+      // Promise.resolve aceita tanto função síncrona quanto assíncrona.
+      // Assim o finally roda nos dois casos e a trava nunca fica presa.
+      Promise.resolve(
+        tinhaPrancha
+          ? adicionarCamada(resultado.arquivo)
+          : abrirPrimeiraImagem(resultado.arquivo)
+      )
+        .then(() => {
+          setAviso(
+            tinhaPrancha
+              ? "Imagem colada adicionada como nova camada."
+              : "Imagem colada aberta como prancha."
+          );
+        })
+        .catch(() => {
+          setErro("Não foi possível abrir a imagem colada. Tente copiar de novo.");
+        })
+        .finally(() => {
+          colandoRef.current = false;
+        });
+    }
+
+    window.addEventListener("paste", aoColar);
+    return () => window.removeEventListener("paste", aoColar);
+    // prancha entra na lista porque a decisão "prancha nova ou nova camada"
+    // depende dela. As funções internas mudam de identidade a cada render,
+    // por isso não entram — incluí-las reassinaria o ouvinte sem necessidade.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prancha]);
 
   function registrar(passo: PassoReceita) {
     setReceita((atual) => adicionarPasso(atual, passo));
@@ -395,11 +467,8 @@ export default function Home() {
     setVersao((v) => v + 1);
   }
 
-  async function abrirPrimeiraImagem(evento: ChangeEvent<HTMLInputElement>) {
-    const arquivo = evento.target.files?.[0];
-    evento.target.value = "";
+    async function abrirPrimeiraImagem(arquivo: File) {
     if (!arquivo) return;
-
     setErro(null);
     setAviso(null);
     setOcupado(true);
@@ -467,9 +536,7 @@ export default function Home() {
     setVersao((v) => v + 1);
   }
 
-  async function adicionarCamada(evento: ChangeEvent<HTMLInputElement>) {
-    const arquivo = evento.target.files?.[0];
-    evento.target.value = "";
+  async function adicionarCamada(arquivo: File) {
     if (!arquivo || !prancha) return;
 
     setErro(null);
@@ -970,7 +1037,14 @@ export default function Home() {
           <input
             type="file"
             accept={ACEITOS}
-            onChange={abrirPrimeiraImagem}
+                          onChange={(e) => {
+                // O evento morre aqui: extraímos o arquivo e limpamos o campo.
+                // Limpar é obrigatório porque, sem isso, escolher o MESMO
+                // arquivo duas vezes seguidas não dispara o onChange.
+                const escolhido = e.target.files?.[0];
+                e.target.value = "";
+                if (escolhido) void abrirPrimeiraImagem(escolhido);
+              }}
             className="hidden"
           />
         </label>
@@ -984,7 +1058,11 @@ export default function Home() {
           <input
             type="file"
             accept={ACEITOS}
-            onChange={adicionarCamada}
+              onChange={(e) => {
+                const escolhido = e.target.files?.[0];
+                e.target.value = "";
+                if (escolhido) void adicionarCamada(escolhido);
+              }}
             className="hidden"
             disabled={!prancha}
           />
@@ -1070,7 +1148,8 @@ export default function Home() {
       )}
 
       <div className="flex min-h-0 flex-1">
-                <Palco
+        <Palco
+          key={prancha?.id ?? "sem-prancha"}
           prancha={prancha}
           versao={versao}
           ferramenta={ferramenta}
