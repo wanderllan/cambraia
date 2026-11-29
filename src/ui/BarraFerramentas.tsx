@@ -1,58 +1,78 @@
 // src/ui/BarraFerramentas.tsx
 "use client";
 
+// Trilha vertical de 48 px. Só glifos, sem texto fixo: o rótulo vem no
+// title ao passar o mouse. A largura liberada vai para o palco, que é onde
+// a imagem precisa de espaço — foi por isso que esta barra saiu do topo.
+//
+// Os controles com slider NÃO moram aqui: eles abrem num painel flutuante
+// sobre o palco (PainelFerramenta), ancorados à esquerda, perto da
+// ferramenta que o olho acabou de clicar.
+
 import type { Ferramenta } from "@/canvas/Palco";
 
 type Props = {
   ferramenta: Ferramenta;
   onFerramenta: (f: Ferramenta) => void;
-  raioPincel: number;
-  onRaio: (v: number) => void;
-  tolerancia: number;
-  onTolerancia: (v: number) => void;
-  angulo: number;
-  onAngulo: (v: number) => void;
-  onLimparMascara: () => void;
   onInverterMascara: () => void;
-  onEncaixar: () => void;
+  onLimparMascara: () => void;
   temMascara: boolean;
-  temCamada: boolean;
   calculando: boolean;
 };
 
-const BOTOES: { valor: Ferramenta; rotulo: string; dica: string }[] = [
+interface Item {
+  valor: Ferramenta;
+  glifo: string;
+  // Segundo sinal desenhado no canto: os dois pincéis compartilham o mesmo
+  // círculo e se distinguem pelo +/−. Sem isso o usuário não saberia qual
+  // dos dois está ativo.
+  sinal?: string;
+  rotulo: string;
+  dica: string;
+}
+
+const BOTOES: Item[] = [
   {
     valor: "navegar",
+    glifo: "✋",
     rotulo: "Navegar",
     dica: "Arraste para mover a tela. A roda do mouse dá zoom em torno do cursor.",
   },
   {
     valor: "mover",
+    glifo: "↔",
     rotulo: "Mover",
     dica: "Arraste para mover; 8 alças para redimensionar; a bolinha acima gira. Shift mantém proporção ou trava 15°, Alt desliga o ímã.",
   },
   {
     valor: "ocultar",
+    glifo: "◯",
+    sinal: "−",
     rotulo: "Pincel −",
     dica: "Pinta escondendo partes da camada",
   },
   {
     valor: "revelar",
+    glifo: "◯",
+    sinal: "+",
     rotulo: "Pincel +",
     dica: "Pinta trazendo de volta o que foi escondido",
   },
   {
     valor: "laco",
+    glifo: "✎",
     rotulo: "Laço",
     dica: "Desenhe à mão livre e feche a área: o que fica dentro é apagado",
   },
   {
     valor: "retangulo",
+    glifo: "▭",
     rotulo: "Retângulo",
     dica: "Arraste para marcar uma área retangular",
   },
   {
     valor: "varinha",
+    glifo: "✦",
     rotulo: "Varinha",
     dica: "Clique num ponto e apague toda a região de cor parecida com ele",
   },
@@ -61,135 +81,81 @@ const BOTOES: { valor: Ferramenta; rotulo: string; dica: string }[] = [
 export default function BarraFerramentas({
   ferramenta,
   onFerramenta,
-  raioPincel,
-  onRaio,
-  tolerancia,
-  onTolerancia,
-  angulo,
-  onAngulo,
-  onLimparMascara,
   onInverterMascara,
-  onEncaixar,
+  onLimparMascara,
   temMascara,
-  temCamada,
   calculando,
 }: Props) {
-  const ehPincel = ferramenta === "ocultar" || ferramenta === "revelar";
-
   return (
-    <div className="flex flex-wrap items-center gap-2 border-b border-white/10 bg-[#17171b] px-4 py-2">
-      <div className="flex flex-wrap overflow-hidden rounded border border-white/15">
-        {BOTOES.map((b) => (
+    <div className="flex w-12 shrink-0 flex-col gap-1 border-r border-white/10 bg-[#17171b] px-1 py-1.5">
+      {BOTOES.map((b) => {
+        const ativo = ferramenta === b.valor;
+
+        return (
           <button
             key={b.valor}
             type="button"
-            title={b.dica}
+            title={b.rotulo}
+            aria-label={b.rotulo}
+            aria-pressed={ativo}
             onClick={() => onFerramenta(b.valor)}
-            className={`px-2.5 py-1 text-[11px] ${
-              ferramenta === b.valor
+            className={`relative flex h-9 w-10 items-center justify-center rounded text-[15px] leading-none ${
+              ativo
                 ? "bg-[#c98a5e] text-[#141417]"
-                : "hover:bg-white/5"
+                : "text-neutral-300 hover:bg-white/10"
             }`}
           >
-            {b.rotulo}
+            <span aria-hidden="true">{b.glifo}</span>
+
+            {b.sinal && (
+              <span
+                aria-hidden="true"
+                className={`absolute bottom-0.5 right-1 text-[9px] font-bold leading-none ${
+                  ativo ? "text-[#141417]" : "text-neutral-400"
+                }`}
+              >
+                {b.sinal}
+              </span>
+            )}
           </button>
-        ))}
+        );
+      })}
+
+      {/* Máscara fica no rodapé porque é ação de ESTADO da camada, não de
+          ferramenta. Se flutuasse junto com o painel, sumiria quando o
+          usuário trocasse para Navegar. */}
+      <div className="mt-auto flex flex-col gap-1 border-t border-white/10 pt-1.5">
+        <button
+          type="button"
+          title="Inverter a máscara: troca o escondido pelo visível"
+          aria-label="Inverter máscara"
+          onClick={onInverterMascara}
+          disabled={!temMascara}
+          className="flex h-9 w-10 items-center justify-center rounded text-[15px] leading-none text-neutral-300 hover:bg-white/10 disabled:pointer-events-none disabled:opacity-25"
+        >
+          <span aria-hidden="true">⇄</span>
+        </button>
+
+        <button
+          type="button"
+          title="Limpar a máscara desta camada"
+          aria-label="Limpar máscara"
+          onClick={onLimparMascara}
+          disabled={!temMascara}
+          className="flex h-9 w-10 items-center justify-center rounded text-[15px] leading-none text-neutral-300 hover:bg-white/10 disabled:pointer-events-none disabled:opacity-25"
+        >
+          <span aria-hidden="true">⌫</span>
+        </button>
+
+        {/* Indicador discreto: um ponto pulsante em vez de texto, que não
+            caberia em 48 px. */}
+        {calculando && (
+          <span
+            title="Calculando nitidez…"
+            className="mx-auto mb-0.5 h-1.5 w-1.5 animate-pulse rounded-full bg-[#c98a5e]"
+          />
+        )}
       </div>
-
-      {ehPincel && (
-        <label className="flex items-center gap-2 text-[11px] text-neutral-400">
-          Pincel
-          <input
-            type="range"
-            min={8}
-            max={200}
-            value={raioPincel}
-            onChange={(e) => onRaio(Number(e.target.value))}
-            className="h-1 w-24 accent-[#c98a5e]"
-          />
-          <span className="w-8 tabular-nums">{raioPincel}px</span>
-        </label>
-      )}
-
-      {ferramenta === "varinha" && (
-        <label className="flex items-center gap-2 text-[11px] text-neutral-400">
-          Tolerância
-          <input
-            type="range"
-            min={0}
-            max={100}
-            value={tolerancia}
-            onChange={(e) => onTolerancia(Number(e.target.value))}
-            className="h-1 w-24 accent-[#c98a5e]"
-          />
-          <span className="w-8 tabular-nums">{tolerancia}</span>
-        </label>
-      )}
-
-      {ferramenta === "mover" && (
-        <>
-          <label className="flex items-center gap-2 text-[11px] text-neutral-400">
-            Ângulo
-            <input
-              type="range"
-              min={0}
-              max={359}
-              value={Math.round(angulo)}
-              onChange={(e) => onAngulo(Number(e.target.value))}
-              disabled={!temCamada}
-              className="h-1 w-24 accent-[#c98a5e]"
-            />
-            <span className="w-9 tabular-nums text-neutral-300">
-              {Math.round(angulo)}°
-            </span>
-          </label>
-
-          <button
-            type="button"
-            onClick={() => onAngulo(0)}
-            disabled={!temCamada || Math.round(angulo) === 0}
-            className="rounded border border-white/15 px-2 py-1 text-[11px] hover:bg-white/5 disabled:pointer-events-none disabled:opacity-40"
-            title="Devolve a camada à posição original (0°)"
-          >
-            0°
-          </button>
-
-          <button
-            type="button"
-            onClick={onEncaixar}
-            disabled={!temCamada}
-            title="Centraliza a camada no tamanho que cabe na prancha"
-            className="rounded border border-white/15 px-2.5 py-1 text-[11px] hover:bg-white/5 disabled:pointer-events-none disabled:opacity-40"
-          >
-            Encaixar na prancha
-          </button>
-        </>
-      )}
-
-      <button
-        type="button"
-        onClick={onInverterMascara}
-        disabled={!temMascara}
-        title="Troca o que está escondido pelo que está visível"
-        className="rounded border border-white/15 px-2.5 py-1 text-[11px] hover:bg-white/5 disabled:pointer-events-none disabled:opacity-40"
-      >
-        Inverter
-      </button>
-
-      <button
-        type="button"
-        onClick={onLimparMascara}
-        disabled={!temMascara}
-        className="rounded border border-white/15 px-2.5 py-1 text-[11px] hover:bg-white/5 disabled:pointer-events-none disabled:opacity-40"
-      >
-        Limpar máscara
-      </button>
-
-      {calculando && (
-        <span className="ml-auto text-[11px] text-neutral-400">
-          calculando nitidez…
-        </span>
-      )}
     </div>
   );
 }

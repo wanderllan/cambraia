@@ -1,14 +1,17 @@
 // src/engine/persistencia.ts
-// Guarda a prancha no próprio navegador (IndexedDB), para que recarregar a
-// página não destrua o trabalho. Nada sobe para servidor nenhum.
+// Guarda as pranchas abertas no próprio navegador (IndexedDB), para que
+// recarregar a página não destrua o trabalho. Nada sobe para servidor nenhum.
 //
 // Tudo o que é lido daqui é tratado como dado NÃO confiável: o banco local
 // pode estar corrompido, ter sido editado à mão ou vir de uma versão antiga.
+//
+// VERSÃO 2 — passa a guardar VÁRIAS pranchas (abas). Arquivos versão 1
+// continuam legíveis: são convertidos em uma única aba na leitura.
 
 import type { Camada, Prancha } from "@/core/prancha";
 import { AJUSTES_NEUTROS } from "@/core/prancha";
-import type { Receita } from "@/core/receita";
-import { lerReceita } from "@/core/receita";
+import type { PassoReceita, Receita } from "@/core/receita";
+import { lerReceita, receitaVazia } from "@/core/receita";
 import { limparFontes, guardarFonte } from "@/engine/fontes";
 import { definirMascara, limparMascaras, obterMascara } from "@/engine/mascaras";
 import {
@@ -27,21 +30,32 @@ const BANCO = "cambraia";
 const LOJA = "sessao";
 const CHAVE = "atual";
 
-// Muda quando o formato gravado mudar. Sessão de versão antiga é recusada
-// em vez de lida pela metade — evita bug silencioso depois de uma atualização.
-export const VERSAO_FORMATO = 1;
+export const VERSAO_FORMATO = 2;
 
 interface RegistroBlob {
   camadaId: string;
   blob: Blob;
 }
 
-interface RegistroSessao {
-  versao: number;
-  salvoEm: string;
+/** Tudo o que descreve UMA prancha aberta. */
+export interface EntradaAba {
+  id: string;
   prancha: Prancha;
   receita: Receita;
   selecionadaId: string | null;
+  pilhaRefazer: PassoReceita[];
+}
+
+export interface EntradaSessao {
+  ativa: EntradaAba | null;
+  inativas: EntradaAba[];
+}
+
+interface RegistroSessao {
+  versao: number;
+  salvoEm: string;
+  abas: EntradaAba[];
+  ativaId: string | null;
   imagens: RegistroBlob[];
   mascaras: RegistroBlob[];
   iniciais: InicialComCamada[];
@@ -71,7 +85,7 @@ function abrirBanco(): Promise<IDBDatabase> {
 function mensagemDeErro(erro: unknown): string {
   if (erro instanceof Error) {
     if (erro.name === "QuotaExceededError") {
-      return "O navegador está sem espaço para guardar esta prancha. Use uma imagem menor ou descarte a sessão salva.";
+      return "O navegador está sem espaço para guardar estas pranchas. Feche uma aba ou use imagens menores.";
     }
     if (erro.name === "SecurityError" || erro.name === "InvalidStateError") {
       return "Este navegador não permitiu o armazenamento local (janela privada ou cookies bloqueados).";
@@ -113,15 +127,17 @@ async function canvasDeBlob(
   }
 }
 
-async function coletarMascaras(prancha: Prancha): Promise<RegistroBlob[]> {
+async function coletarMascaras(pranchas: Prancha[]): Promise<RegistroBlob[]> {
   const lista: RegistroBlob[] = [];
 
-  for (const camada of prancha.camadas) {
-    const tela = obterMascara(camada.id);
-    if (!tela) continue;
+  for (const prancha of pranchas) {
+    for (const camada of prancha.camadas) {
+      const tela = obterMascara(camada.id);
+      if (!tela) continue;
 
-    const blob = await canvasParaBlob(tela);
-    if (blob) lista.push({ camadaId: camada.id, blob });
+      const blob = await canvasParaBlob(tela);
+      if (blob) lista.push({ camadaId: camada.id, blob });
+    }
   }
 
   return lista;
@@ -130,12 +146,6 @@ async function coletarMascaras(prancha: Prancha): Promise<RegistroBlob[]> {
 // ---------------------------------------------------------------------------
 // Gravação
 // ---------------------------------------------------------------------------
-
-export interface EntradaSessao {
-  prancha: Prancha;
-  receita: Receita;
-  selecionadaId: string | null;
-}
 
 export interface ResultadoGravacao {
   ok: boolean;
@@ -147,15 +157,21 @@ export async function salvarSessao(
   entrada: EntradaSessao
 ): Promise<ResultadoGravacao> {
   try {
-    const mascaras = await coletarMascaras(entrada.prancha);
+    const abas = [
+      ...(entrada.ativa ? [entrada.ativa] : []),
+      ...entrada.inativas,
+    ];
+
+    const mascaras = await coletarMascaras(abas.map((a) => a.prancha));
 
     const registro: RegistroSessao = {
       versao: VERSAO_FORMATO,
-      // Data gerada dentro de uma ação (gravação), nunca durante a renderização.
+      // Data gerada dentro de uma ação (gravação), nunca na renderização.
       salvoEm: new Date().toISOString(),
-      prancha: entrada.prancha,
-      receita: entrada.receita,
-      selecionadaId: entrada.selecionadaId,
+      abas,
+      ativaId: entrada.ativa?.id ?? null,
+      // imagens e iniciais são globais e indexados por id de camada —
+      // como os ids são únicos, servem para todas as pranchas de uma vez.
       imagens: listarOriginais(),
       mascaras,
       iniciais: exportarIniciais(),
@@ -208,9 +224,9 @@ function numero(v: unknown, padrao: number): number {
 }
 
 /**
- * Reconstrói a prancha a partir do registro, preenchendo com valores seguros
- * tudo o que estiver faltando. Um campo ausente não deve impedir a
- * restauração — só um dado impossível (como largura zero) impede.
+ * Reconstrói uma prancha, preenchendo com valores seguros tudo o que estiver
+ * faltando. Campo ausente não impede a restauração; apenas dado impossível
+ * (largura zero, camada sem id) impede.
  */
 function validarPrancha(bruto: unknown): Prancha | null {
   if (typeof bruto !== "object" || bruto === null) return null;
@@ -253,7 +269,8 @@ function validarPrancha(bruto: unknown): Prancha | null {
   }
 
   return {
-    id: typeof p.id === "string" && p.id.length > 0 ? p.id : crypto.randomUUID(),
+    id:
+      typeof p.id === "string" && p.id.length > 0 ? p.id : crypto.randomUUID(),
     nome: typeof p.nome === "string" ? p.nome : "Prancha restaurada",
     largura: Math.round(largura),
     altura: Math.round(altura),
@@ -261,15 +278,44 @@ function validarPrancha(bruto: unknown): Prancha | null {
   };
 }
 
+function validarAba(
+  bruto: unknown,
+  indice: number
+): EntradaAba | null {
+  if (typeof bruto !== "object" || bruto === null) return null;
+  const a = bruto as Record<string, unknown>;
+
+  const prancha = validarPrancha(a.prancha);
+  if (!prancha) return null;
+
+  const leitura = lerReceita(JSON.stringify(a.receita ?? {}));
+  const receita = leitura.ok
+    ? leitura.receita
+    : receitaVazia(`Prancha ${indice + 1}`, "", {
+        largura: prancha.largura,
+        altura: prancha.altura,
+      });
+
+  const pilha = Array.isArray(a.pilhaRefazer)
+    ? (a.pilhaRefazer as PassoReceita[])
+    : [];
+
+  return {
+    id: typeof a.id === "string" && a.id.length > 0 ? a.id : prancha.id,
+    prancha,
+    receita,
+    selecionadaId:
+      typeof a.selecionadaId === "string" ? a.selecionadaId : null,
+    pilhaRefazer: pilha,
+  };
+}
+
 export interface SessaoRestaurada {
-  prancha: Prancha;
-  receita: Receita;
-  selecionadaId: string | null;
+  abas: EntradaAba[];
+  ativaId: string | null;
   salvoEm: string;
   camadasComFonte: number;
   camadasSemFonte: number;
-  // Quantas máscaras voltaram e quantas existiam gravadas.
-  // A diferença é falha de leitura e precisa ser anunciada, não escondida.
   mascarasRestauradas: number;
   mascarasGravadas: number;
 }
@@ -282,12 +328,12 @@ export async function restaurarSessao(): Promise<ResultadoRestauracao> {
   try {
     const banco = await abrirBanco();
 
-    const registro = await new Promise<RegistroSessao | undefined>(
+    const registro = await new Promise<Record<string, unknown> | undefined>(
       (resolver, rejeitar) => {
         const tx = banco.transaction(LOJA, "readonly");
         const pedido = tx.objectStore(LOJA).get(CHAVE);
         pedido.onsuccess = () =>
-          resolver(pedido.result as RegistroSessao | undefined);
+          resolver(pedido.result as Record<string, unknown> | undefined);
         pedido.onerror = () => rejeitar(pedido.error);
       }
     );
@@ -296,62 +342,95 @@ export async function restaurarSessao(): Promise<ResultadoRestauracao> {
 
     if (!registro) return { ok: false, motivo: "nada-salvo" };
 
-    if (registro.versao !== VERSAO_FORMATO) {
+    const versao = numero(registro.versao, 0);
+
+    let abasBrutas: unknown[] = [];
+    let ativaId: string | null = null;
+
+    if (versao === 1) {
+      // Formato antigo: uma prancha só, sem pilha de refazer.
+      // Convertemos em uma aba para não perder o trabalho já salvo.
+      const pranchaAntiga = registro.prancha as
+        | Record<string, unknown>
+        | undefined;
+
+      abasBrutas = [
+        {
+          id: pranchaAntiga?.id,
+          prancha: registro.prancha,
+          receita: registro.receita,
+          selecionadaId: registro.selecionadaId,
+          pilhaRefazer: [],
+        },
+      ];
+      ativaId =
+        typeof pranchaAntiga?.id === "string" ? pranchaAntiga.id : null;
+    } else if (versao === VERSAO_FORMATO) {
+      abasBrutas = Array.isArray(registro.abas) ? registro.abas : [];
+      ativaId =
+        typeof registro.ativaId === "string" ? registro.ativaId : null;
+    } else {
       return {
         ok: false,
         motivo: `sessão no formato ${String(
-          registro.versao
-        )}, e este app lê o formato ${VERSAO_FORMATO}`,
+          versao
+        )}, e este app lê os formatos 1 e ${VERSAO_FORMATO}`,
       };
     }
 
-    const prancha = validarPrancha(registro.prancha);
-    if (!prancha) {
-      return { ok: false, motivo: "os dados da prancha estão corrompidos" };
-    }
+    const abas: EntradaAba[] = [];
+    abasBrutas.forEach((item, indice) => {
+      const aba = validarAba(item, indice);
+      if (aba) abas.push(aba);
+    });
 
-    const leitura = lerReceita(JSON.stringify(registro.receita));
-    if (!leitura.ok) {
-      return { ok: false, motivo: `a receita salva é inválida (${leitura.motivo})` };
+    if (abas.length === 0) {
+      return { ok: false, motivo: "os dados das pranchas estão corrompidos" };
     }
 
     // Recomeça do zero antes de repovoar: restaurar em cima de estado vivo
-    // misturaria duas pranchas diferentes.
+    // misturaria pranchas diferentes.
     limparFontes();
     limparMascaras();
     limparIniciais();
     limparOriginais();
 
-        let comFonte = 0;
+    let comFonte = 0;
     let semFonte = 0;
     let mascarasRestauradas = 0;
 
-    const imagens = Array.isArray(registro.imagens) ? registro.imagens : [];
-    const mascaras = Array.isArray(registro.mascaras) ? registro.mascaras : [];
+    const imagens = Array.isArray(registro.imagens)
+      ? (registro.imagens as RegistroBlob[])
+      : [];
+    const mascaras = Array.isArray(registro.mascaras)
+      ? (registro.mascaras as RegistroBlob[])
+      : [];
 
-    for (const camada of prancha.camadas) {
-      const imagem = imagens.find((i) => i.camadaId === camada.id);
+    for (const aba of abas) {
+      for (const camada of aba.prancha.camadas) {
+        const imagem = imagens.find((i) => i.camadaId === camada.id);
 
-      if (!imagem || !(imagem.blob instanceof Blob)) {
-        semFonte += 1;
-        continue;
-      }
+        if (!imagem || !(imagem.blob instanceof Blob)) {
+          semFonte += 1;
+          continue;
+        }
 
-      const bitmap = await createImageBitmap(imagem.blob);
-      guardarFonte(camada.id, bitmap);
-      guardarOriginal(camada.id, imagem.blob);
-      comFonte += 1;
+        const bitmap = await createImageBitmap(imagem.blob);
+        guardarFonte(camada.id, bitmap);
+        guardarOriginal(camada.id, imagem.blob);
+        comFonte += 1;
 
-      const mascara = mascaras.find((m) => m.camadaId === camada.id);
-      if (mascara && mascara.blob instanceof Blob) {
-        const tela = await canvasDeBlob(
-          mascara.blob,
-          bitmap.width,
-          bitmap.height
-        );
-        if (tela) {
-          definirMascara(camada.id, tela);
-          mascarasRestauradas += 1;
+        const mascara = mascaras.find((m) => m.camadaId === camada.id);
+        if (mascara && mascara.blob instanceof Blob) {
+          const tela = await canvasDeBlob(
+            mascara.blob,
+            bitmap.width,
+            bitmap.height
+          );
+          if (tela) {
+            definirMascara(camada.id, tela);
+            mascarasRestauradas += 1;
+          }
         }
       }
     }
@@ -360,14 +439,15 @@ export async function restaurarSessao(): Promise<ResultadoRestauracao> {
       importarIniciais(registro.iniciais);
     }
 
+    const ativa = abas.find((a) => a.id === ativaId) ?? abas[0];
+
     return {
       ok: true,
       sessao: {
-        prancha,
-        receita: leitura.receita,
-        selecionadaId:
-          registro.selecionadaId ?? prancha.camadas[0]?.id ?? null,
-        salvoEm: registro.salvoEm,
+        abas,
+        ativaId: ativa.id,
+        salvoEm:
+          typeof registro.salvoEm === "string" ? registro.salvoEm : "",
         camadasComFonte: comFonte,
         camadasSemFonte: semFonte,
         mascarasRestauradas,
