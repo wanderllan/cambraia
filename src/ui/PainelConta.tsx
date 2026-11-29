@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import {
   createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
 } from "firebase/auth";
@@ -54,7 +55,7 @@ export default function PainelConta({
 }: Props) {
   const [email, setEmail] = useState("");
   const [senha, setSenha] = useState("");
-  const [modo, setModo] = useState<"entrar" | "criar">("entrar");
+    const [modo, setModo] = useState<"entrar" | "criar" | "recuperar">("entrar");
   const [ocupado, setOcupado] = useState(false);
   const [msgErro, setMsgErro] = useState<string | null>(null);
   const [msgOk, setMsgOk] = useState<string | null>(null);
@@ -114,6 +115,52 @@ export default function PainelConta({
     } catch (erro) {
       const codigo = (erro as { code?: string }).code ?? "";
       setMsgErro(traduzir(codigo));
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+    async function enviarRecuperacao() {
+    if (!auth) return;
+
+    setMsgErro(null);
+    setMsgOk(null);
+
+    const alvo = email.trim();
+
+    if (!alvo.includes("@")) {
+      setMsgErro("Digite o e-mail da conta para receber o link.");
+      return;
+    }
+
+    setOcupado(true);
+    try {
+      await sendPasswordResetEmail(auth, alvo);
+      // A mensagem NÃO confirma que o e-mail existe. Se confirmasse, qualquer
+      // pessoa poderia digitar e-mails e descobrir quem tem conta aqui.
+      setMsgOk(
+        "Se este e-mail tiver conta, o link de redefinição chega em alguns minutos. Confira também a pasta de spam."
+      );
+      setSenha("");
+    } catch (erro) {
+      const codigo = (erro as { code?: string }).code ?? "";
+      // Os casos abaixo vazam informação de propósito, porque impedem o
+      // usuário de resolver sozinho: sem isso ele fica tentando e não entende.
+      if (codigo === "auth/invalid-email") {
+        setMsgErro("O e-mail digitado não parece válido.");
+      } else if (codigo === "auth/too-many-requests") {
+        setMsgErro(
+          "Muitos pedidos de redefinição em pouco tempo. Aguarde alguns minutos e tente de novo."
+        );
+      } else if (codigo === "auth/network-request-failed") {
+        setMsgErro("Sem conexão com a nuvem. Verifique sua internet.");
+      } else if (codigo === "auth/operation-not-allowed") {
+        setMsgErro(
+          "O login por e-mail e senha não está ativado no console do Firebase."
+        );
+      } else {
+        setMsgErro(traduzir(codigo));
+      }
     } finally {
       setOcupado(false);
     }
@@ -215,7 +262,73 @@ export default function PainelConta({
     );
   }
 
-  if (!usuario) {
+    if (!usuario) {
+    // Modo "recuperar": só e-mail. Não pedimos senha porque o usuário
+    // justamente não a tem — pedir seria humilhação desnecessária.
+    if (modo === "recuperar") {
+      return (
+        <section className="p-3">
+          <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-neutral-400">
+            Recuperar senha
+          </h2>
+
+          <p className="mb-2 text-[10px] leading-relaxed text-neutral-500">
+            Digite o e-mail da conta. Enviamos um link para você criar uma nova
+            senha. O link vale por cerca de uma hora.
+          </p>
+
+          <label className="mb-2 block">
+            <span className="text-[11px] text-neutral-400">E-mail da conta</span>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              autoComplete="email"
+              className="mt-1 w-full rounded border border-white/15 bg-[#0f0f12] px-2 py-1 text-xs outline-none focus:border-[#c98a5e]"
+            />
+          </label>
+
+          <button
+            type="button"
+            onClick={enviarRecuperacao}
+            disabled={ocupado}
+            className="w-full rounded border border-[#c98a5e]/60 bg-[#c98a5e]/15 px-3 py-1.5 text-xs text-[#e0a377] hover:bg-[#c98a5e]/25 disabled:opacity-40"
+          >
+            {ocupado ? "Enviando…" : "Enviar link de redefinição"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setModo("entrar");
+              setMsgErro(null);
+              setMsgOk(null);
+            }}
+            className="mt-2 w-full text-[11px] text-neutral-400 hover:text-neutral-200"
+          >
+            Voltar para entrar
+          </button>
+
+          <p className="mt-3 text-[10px] leading-relaxed text-neutral-500">
+            O e-mail chega do endereço do Firebase, não de um domínio do
+            Cambraia. Se não aparecer em cinco minutos, olhe a pasta de spam ou
+            lixo eletrônico.
+          </p>
+
+          {msgErro && (
+            <p className="mt-2 rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-[10px] text-red-300">
+              {msgErro}
+            </p>
+          )}
+          {msgOk && (
+            <p className="mt-2 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[10px] text-emerald-300">
+              {msgOk}
+            </p>
+          )}
+        </section>
+      );
+    }
+
     return (
       <section className="p-3">
         <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-neutral-400">
@@ -252,6 +365,22 @@ export default function PainelConta({
         >
           {ocupado ? "Aguarde…" : modo === "criar" ? "Criar conta" : "Entrar"}
         </button>
+
+        {/* Atalho de recuperação: existe só no modo "entrar".
+            Quem está criando conta ainda não tem senha para esquecer. */}
+        {modo === "entrar" && (
+          <button
+            type="button"
+            onClick={() => {
+              setModo("recuperar");
+              setMsgErro(null);
+              setMsgOk(null);
+            }}
+            className="mt-2 w-full text-[11px] text-neutral-400 hover:text-[#e0a377]"
+          >
+            Esqueci minha senha
+          </button>
+        )}
 
         <button
           type="button"
