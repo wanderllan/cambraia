@@ -215,9 +215,6 @@ export async function salvarSessao(
       }
     }
 
-    // --- Máscara de cada camada ---
-    let mascarasEncontradas = 0;
-
     for (const aba of abas) {
       const ehAtiva = aba.prancha.id === ativaId;
 
@@ -230,7 +227,6 @@ export async function salvarSessao(
         // exige que ela esteja no palco. Se a chave já existe, não vale o
         // custo de reencodar o PNG dela a cada salvamento.
         if (!ehAtiva && existentes.has(chave)) {
-          mascarasEncontradas += 1;
           continue;
         }
 
@@ -241,7 +237,6 @@ export async function salvarSessao(
         if (!blob) continue;
 
         operacoes.push({ chave, valor: blob });
-        mascarasEncontradas += 1;
       }
     }
 

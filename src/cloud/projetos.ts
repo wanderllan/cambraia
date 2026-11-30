@@ -25,7 +25,7 @@ export interface ProjetoResumo {
   atualizadoEm: string;
 }
 
-const COLECAO = "projetos";
+export const COLECAO = "projetos";
 
 function usuarioAtual(): string | null {
   return auth?.currentUser?.uid ?? null;

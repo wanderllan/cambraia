@@ -17,6 +17,8 @@ import {
   salvarProjeto,
 } from "@/cloud/projetos";
 import type { ProjetoResumo } from "@/cloud/projetos";
+import ZonaPerigo from "@/ui/ZonaPerigo";
+import AvisoLegal from "@/ui/AvisoLegal";
 import type { Prancha } from "@/core/prancha";
 import type { Receita } from "@/core/receita";
 
@@ -26,6 +28,7 @@ type Props = {
   prancha: Prancha | null;
   receita: Receita;
   onAbrirProjeto: (receita: Receita, nome: string) => void;
+  onContaExcluida: () => void;
 };
 
 // Traduz os códigos de erro do Firebase. Sem isso o usuário recebe
@@ -52,6 +55,7 @@ export default function PainelConta({
   prancha,
   receita,
   onAbrirProjeto,
+  onContaExcluida,
 }: Props) {
   const [email, setEmail] = useState("");
   const [senha, setSenha] = useState("");
@@ -401,6 +405,9 @@ export default function PainelConta({
           dimensões do projeto.
         </p>
 
+        {/* Só no modo criar: quem já tem conta uma vez já concordou. */}
+        {modo === "criar" && <AvisoLegal />}
+
         {msgErro && (
           <p className="mt-2 rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-[10px] text-red-300">
             {msgErro}
@@ -516,6 +523,14 @@ export default function PainelConta({
           {msgOk}
         </p>
       )}
+
+      {/* Zona de perigo no fim da aba: existe, mas não convida ao clique. */}
+      <div className="mt-4 border-t border-white/10 pt-3">
+        <ZonaPerigo
+          email={usuario.email ?? ""}
+          onConcluida={onContaExcluida}
+        />
+      </div>
     </section>
   );
 }

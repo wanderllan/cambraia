@@ -84,6 +84,7 @@ import PainelLote from "@/ui/PainelLote";
 import PainelConta from "@/ui/PainelConta";
 import BarraFerramentas from "@/ui/BarraFerramentas";
 import PainelFerramenta from "@/ui/PainelFerramenta";
+import RodapeLegal from "@/ui/RodapeLegal";
 
 const ACEITOS =
   "image/png,image/jpeg,image/webp,image/avif,image/gif,image/bmp";
@@ -462,14 +463,14 @@ export default function Home() {
     setSessaoSalvaEm(resultado.salvoEm ?? null);
   }
 
-  async function descartarSessao() {
+    async function descartarSessao() {
     const confirmado = window.confirm(
       "Descartar apaga a prancha atual E o que está guardado no navegador. Não há como desfazer. Continuar?",
     );
     if (!confirmado) return;
 
-    await apagarSessao();
-
+    // Uma chamada basta: na versão 3, apagarSessao faz clear() em toda a
+    // loja. Chamar duas vezes era resíduo de colagem.
     await apagarSessao();
 
     // Descartar é o botão de começar do zero: libera TODAS as abas.
@@ -493,6 +494,38 @@ export default function Home() {
     setVersao((v) => v + 1);
   }
 
+  // Chamada pela exclusão de conta. Faz o mesmo que descartar, mas SEM a
+  // pergunta de window.confirm: o usuário já confirmou duas vezes na tela e
+  // não faz sentido pedir uma terceira.
+  // IMPORTANTE: esta função fica FORA de descartarSessao. Se estiver dentro,
+  // o componente não a enxerga e o build falha.
+  async function limparAposExclusaoConta() {
+    await apagarSessao();
+
+    for (const aba of abasInativas) liberarPrancha(aba.prancha);
+    if (prancha) liberarPrancha(prancha);
+
+    limparFontes();
+    limparNitidezes();
+    limparMascaras();
+    limparIniciais();
+    limparOriginais();
+
+    setAbasInativas([]);
+    setPrancha(null);
+    setSelecionadaId(null);
+    setReceita(receitaVazia());
+    setPilhaRefazer([]);
+    setReceitaPendente(null);
+    setSessaoSalvaEm(null);
+    setEstadoSessao("inativa");
+    setAba("editar");
+    setAviso(
+      "Conta excluída. O trabalho local deste navegador também foi apagado.",
+    );
+    setVersao((v) => v + 1);
+  }
+  
   // Restauração: roda uma vez, ao abrir a página.
   // IndexedDB só existe no navegador, então NADA disso pode acontecer
   // durante a renderização — é exatamente a regra que evita o erro de
@@ -1601,9 +1634,13 @@ export default function Home() {
                 prancha={prancha}
                 receita={receita}
                 onAbrirProjeto={abrirProjetoDaNuvem}
+                onContaExcluida={() => {
+                  void limparAposExclusaoConta();
+                }}
               />
             )}
           </div>
+            <RodapeLegal />
         </aside>
       </div>
 
